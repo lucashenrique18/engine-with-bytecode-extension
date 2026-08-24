@@ -75,6 +75,7 @@ type Engine struct {
 	nextEvents []Event
 	tick       uint64
 	started    bool
+	stopped    bool
 }
 
 // New creates an engine around an initialized world.
@@ -136,6 +137,9 @@ func (e *Engine) Tick() error {
 	if !e.started {
 		e.Start()
 	}
+	if e.stopped {
+		return nil
+	}
 	e.tick++
 	ctx := &Context{engine: e}
 
@@ -164,6 +168,9 @@ func (e *Engine) Run(ctx context.Context) error {
 		return fmt.Errorf("context is required")
 	}
 	e.Start()
+	if e.stopped {
+		return nil
+	}
 	ticker := e.clock.NewTicker(e.step)
 	defer ticker.Stop()
 
@@ -175,6 +182,9 @@ func (e *Engine) Run(ctx context.Context) error {
 			if err := e.Tick(); err != nil {
 				return err
 			}
+			if e.stopped {
+				return nil
+			}
 		}
 	}
 }
@@ -185,11 +195,18 @@ func (e *Engine) Snapshot() Snapshot { return e.world.Snapshot() }
 // TickNumber returns the number of completed or active ticks.
 func (e *Engine) TickNumber() uint64 { return e.tick }
 
+// Stopped reports whether a system or extension has completed the simulation.
+func (e *Engine) Stopped() bool { return e.stopped }
+
 // Context is the capability passed to systems and extensions. It exposes
 // snapshots and atomic commands, never mutable entity pointers.
 type Context struct{ engine *Engine }
 
 func (ctx *Context) Snapshot() Snapshot { return ctx.engine.world.Snapshot() }
+
+// Stop completes the simulation after the active tick. Its final state is still
+// rendered, and subsequent calls to Tick are no-ops.
+func (ctx *Context) Stop() { ctx.engine.stopped = true }
 
 // Apply validates and atomically commits a command batch. Events are deferred
 // to the next tick and effects are published only after commit.

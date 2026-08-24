@@ -13,8 +13,8 @@ Go 1.26 or later is required.
 go run ./cmd/game
 ```
 
-The engine uses 500 ms ticks and runs until it receives `Ctrl+C`. The parameters
-can be changed:
+The engine uses 500 ms ticks and runs until one fighter remains or it receives
+a sigterm. The parameters can be changed:
 
 ```sh
 go run ./cmd/game -tick 1s -scripts ./scripts

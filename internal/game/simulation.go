@@ -38,7 +38,28 @@ func (simulation *Simulation) Update(ctx *engine.Context, _ uint64) error {
 			}
 		}
 	}
+
+	if winner, ok := soleSurvivor(ctx.Snapshot()); ok {
+		ctx.Logf("[Game] %s wins", winner.Name)
+		ctx.Stop()
+	}
 	return nil
+}
+
+func soleSurvivor(snapshot engine.Snapshot) (engine.Entity, bool) {
+	var survivor engine.Entity
+	found := false
+	for _, entity := range snapshot.Entities() {
+		if !entity.Alive {
+			continue
+		}
+		if found {
+			return engine.Entity{}, false
+		}
+		survivor = entity
+		found = true
+	}
+	return survivor, found
 }
 
 func nearestTarget(snapshot engine.Snapshot, actor engine.Entity) (engine.Entity, bool) {

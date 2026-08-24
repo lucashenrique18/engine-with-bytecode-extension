@@ -1,6 +1,7 @@
 package game
 
 import (
+	"bytes"
 	"io"
 	"log"
 	"path/filepath"
@@ -58,6 +59,48 @@ func TestSimulationAttacksAdjacentEntity(t *testing.T) {
 	if one.Stats.Health != 26 || two.Stats.Health != 23 {
 		t.Fatalf("unexpected health after ordered attacks: one=%d two=%d", one.Stats.Health, two.Stats.Health)
 	}
+	if gameEngine.Stopped() {
+		t.Fatal("engine stopped while multiple entities were alive")
+	}
+}
+
+func TestSimulationStopsWhenOneLivingEntityRemains(t *testing.T) {
+	world, err := engine.NewWorld(5, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entity := range []engine.Entity{
+		newEntity(1, "winner", Human, 0, 0, 30, 20, 10),
+		newEntity(2, "target", Goblin, 1, 0, 10, 20, 4),
+	} {
+		if err := world.AddEntity(entity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var output bytes.Buffer
+	gameEngine, err := engine.New(world, engine.Config{Logger: log.New(&output, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gameEngine.AddSystem(NewSimulation())
+
+	if err := gameEngine.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	if !gameEngine.Stopped() {
+		t.Fatal("engine did not stop after finding the winner")
+	}
+	if got := output.String(); got != "[Combat] winner attacks target for 10\n[Game] winner wins\n" {
+		t.Fatalf("unexpected output %q", got)
+	}
+
+	decisiveTick := gameEngine.TickNumber()
+	if err := gameEngine.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	if gameEngine.TickNumber() != decisiveTick {
+		t.Fatalf("tick advanced after winner from %d to %d", decisiveTick, gameEngine.TickNumber())
+	}
 }
 
 func TestNextMoveFallsBackToYAxisWhenXIsOccupied(t *testing.T) {
@@ -113,5 +156,8 @@ func TestDemoSimulationWithScriptsReachesOneWinner(t *testing.T) {
 	}
 	if len(alive) != 1 || alive[0].Name != "Gandalf" {
 		t.Fatalf("got living entities %+v, want Gandalf as the sole winner", alive)
+	}
+	if !gameEngine.Stopped() {
+		t.Fatal("engine did not stop after Gandalf won")
 	}
 }
