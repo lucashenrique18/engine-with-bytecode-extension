@@ -36,6 +36,7 @@ const (
 	OpPlaySound
 	OpSpawnParticles
 	OpHalt
+	OpHeal
 )
 
 // TriggerKind identifies when a program should run.
@@ -91,6 +92,7 @@ func Damage() Instruction         { return simpleInstruction(OpDamage) }
 func PlaySound() Instruction      { return simpleInstruction(OpPlaySound) }
 func SpawnParticles() Instruction { return simpleInstruction(OpSpawnParticles) }
 func Halt() Instruction           { return simpleInstruction(OpHalt) }
+func Heal() Instruction           { return simpleInstruction(OpHeal) }
 
 func operandInstruction(opcode Opcode, operand int32) Instruction {
 	return Instruction{opcode: opcode, operand: operand, hasOperand: true}
@@ -213,7 +215,7 @@ func opcodeHasOperand(opcode Opcode) (bool, bool) {
 	case OpEventSource, OpEventTarget, OpEventAmount,
 		OpGetHealth, OpGetWisdom, OpGetAttack, OpAdd, OpSub,
 		OpSetHealth, OpSetWisdom, OpSetAttack, OpMove, OpDamage,
-		OpPlaySound, OpSpawnParticles, OpHalt:
+		OpPlaySound, OpSpawnParticles, OpHalt, OpHeal:
 		return false, true
 	default:
 		return false, false
@@ -228,7 +230,7 @@ func stackEffect(opcode Opcode) (pops, pushes int) {
 		return 1, 1
 	case OpAdd, OpSub:
 		return 2, 1
-	case OpSetHealth, OpSetWisdom, OpSetAttack, OpSpawnParticles:
+	case OpSetHealth, OpSetWisdom, OpSetAttack, OpSpawnParticles, OpHeal:
 		return 2, 0
 	case OpMove, OpDamage:
 		return 3, 0

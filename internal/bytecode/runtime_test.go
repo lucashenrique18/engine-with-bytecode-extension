@@ -34,7 +34,7 @@ func TestRuntimeSchedulesStartIntervalAndDeferredEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	heal, err := NewProgram("heal", EventTrigger(engine.EventAttack),
-		EventTarget(), EventTarget(), GetHealth(), PushInt(5), Add(), SetHealth(),
+		EventTarget(), PushInt(5), Heal(),
 	)
 	if err != nil {
 		t.Fatal(err)

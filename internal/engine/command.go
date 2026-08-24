@@ -13,6 +13,7 @@ const (
 	CommandDamage
 	CommandPlaySound
 	CommandSpawnParticles
+	CommandHeal
 )
 
 // Command is the only mutation format accepted from systems and extensions.
@@ -55,6 +56,11 @@ func SpawnParticles(entityID EntityID, particleID int32) Command {
 	return Command{Kind: CommandSpawnParticles, EntityID: entityID, EffectID: particleID}
 }
 
+// Heal restores up to amount health without reviving a dead entity.
+func Heal(id EntityID, amount int32) Command {
+	return Command{Kind: CommandHeal, EntityID: id, Value: amount}
+}
+
 // BatchResult contains values that must only be published after a successful
 // atomic batch commit.
 type BatchResult struct {
@@ -94,6 +100,9 @@ func (w *World) applyCommand(command Command, result *BatchResult) error {
 		}
 		if command.Value < 0 || command.Value > entity.Stats.MaxHealth {
 			return fmt.Errorf("health for entity %d must be between 0 and %d", entity.ID, entity.Stats.MaxHealth)
+		}
+		if !entity.Alive && command.Value > 0 {
+			return fmt.Errorf("set health cannot revive dead entity %d", entity.ID)
 		}
 		wasAlive := entity.Alive
 		entity.Stats.Health = command.Value
@@ -192,6 +201,25 @@ func (w *World) applyCommand(command Command, result *BatchResult) error {
 		result.Effects = append(result.Effects, Effect{
 			Kind: EffectParticles, EffectID: command.EffectID, EntityID: command.EntityID,
 		})
+		return nil
+
+	case CommandHeal:
+		if command.Value < 0 {
+			return fmt.Errorf("heal amount cannot be negative")
+		}
+		entity, err := w.requireEntity(command.EntityID)
+		if err != nil {
+			return err
+		}
+		if !entity.Alive {
+			return nil
+		}
+		missing := entity.Stats.MaxHealth - entity.Stats.Health
+		if command.Value >= missing {
+			entity.Stats.Health = entity.Stats.MaxHealth
+		} else {
+			entity.Stats.Health += command.Value
+		}
 		return nil
 
 	default:

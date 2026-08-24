@@ -111,7 +111,7 @@ func (w *World) inBounds(pos Vec2) bool {
 
 func (w *World) positionOccupied(pos Vec2, except EntityID) bool {
 	for id, entity := range w.entities {
-		if id != except && entity.Pos == pos {
+		if id != except && entity.Alive && entity.Pos == pos {
 			return true
 		}
 	}
@@ -152,10 +152,10 @@ func (s Snapshot) Entity(id EntityID) (Entity, bool) {
 	return entity, ok
 }
 
-// PositionOccupied reports whether any entity, alive or dead, occupies pos.
+// PositionOccupied reports whether a living entity occupies pos.
 func (s Snapshot) PositionOccupied(pos Vec2, except EntityID) bool {
 	for id, entity := range s.entities {
-		if id != except && entity.Pos == pos {
+		if id != except && entity.Alive && entity.Pos == pos {
 			return true
 		}
 	}

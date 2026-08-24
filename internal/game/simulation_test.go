@@ -3,8 +3,10 @@ package game
 import (
 	"io"
 	"log"
+	"path/filepath"
 	"testing"
 
+	"bytecode-example/internal/bytecode"
 	"bytecode-example/internal/engine"
 )
 
@@ -78,5 +80,38 @@ func TestNextMoveFallsBackToYAxisWhenXIsOccupied(t *testing.T) {
 	delta, ok := nextMove(snapshot, actor, target)
 	if !ok || delta != (engine.Vec2{Y: 1}) {
 		t.Fatalf("got delta %+v, ok=%v", delta, ok)
+	}
+}
+
+func TestDemoSimulationWithScriptsReachesOneWinner(t *testing.T) {
+	world, err := NewDemoWorld()
+	if err != nil {
+		t.Fatal(err)
+	}
+	programs, issues := bytecode.LoadDirectory(filepath.Join("..", "..", "scripts"))
+	if len(issues) != 0 {
+		t.Fatalf("load scripts: %v", issues)
+	}
+	gameEngine, err := engine.New(world, engine.Config{Logger: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gameEngine.AddExtension(bytecode.NewRuntime(programs, log.New(io.Discard, "", 0)))
+	gameEngine.AddSystem(NewSimulation())
+
+	for range 30 {
+		if err := gameEngine.Tick(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	alive := make([]engine.Entity, 0, 1)
+	for _, entity := range gameEngine.Snapshot().Entities() {
+		if entity.Alive {
+			alive = append(alive, entity)
+		}
+	}
+	if len(alive) != 1 || alive[0].Name != "Gandalf" {
+		t.Fatalf("got living entities %+v, want Gandalf as the sole winner", alive)
 	}
 }

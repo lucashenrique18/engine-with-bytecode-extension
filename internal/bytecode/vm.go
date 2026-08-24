@@ -119,7 +119,7 @@ func (vm *VM) executeCode(code []byte, snapshot engine.Snapshot, event *engine.E
 				return nil, instructionError(steps, err)
 			}
 
-		case OpSetHealth, OpSetWisdom, OpSetAttack:
+		case OpSetHealth, OpSetWisdom, OpSetAttack, OpHeal:
 			value, id, err := vm.popValueAndEntity()
 			if err != nil {
 				return nil, instructionError(steps, err)
@@ -131,6 +131,8 @@ func (vm *VM) executeCode(code []byte, snapshot engine.Snapshot, event *engine.E
 				commands = append(commands, engine.SetWisdom(id, value))
 			case OpSetAttack:
 				commands = append(commands, engine.SetAttack(id, value))
+			case OpHeal:
+				commands = append(commands, engine.Heal(id, value))
 			}
 
 		case OpMove:

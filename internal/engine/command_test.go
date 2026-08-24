@@ -22,7 +22,7 @@ func TestApplyBatchIsAtomic(t *testing.T) {
 	}
 }
 
-func TestDamageEmitsAttackAndDeathAndHealthCanRevive(t *testing.T) {
+func TestDamageEmitsAttackAndDeathAndSetHealthCannotRevive(t *testing.T) {
 	world := testWorld(t)
 	result, err := world.ApplyBatch([]Command{Damage(2, 1, 90)}, 2)
 	if err != nil {
@@ -42,12 +42,47 @@ func TestDamageEmitsAttackAndDeathAndHealthCanRevive(t *testing.T) {
 		t.Fatalf("entity should be dead: %+v", dead)
 	}
 
-	if _, err := world.ApplyBatch([]Command{SetHealth(1, 25)}, 1); err != nil {
-		t.Fatalf("revive: %v", err)
+	if _, err := world.ApplyBatch([]Command{SetHealth(1, 25)}, 1); err == nil {
+		t.Fatal("expected set health to reject revival")
 	}
-	revived, _ := world.Snapshot().Entity(1)
-	if !revived.Alive || revived.Stats.Health != 25 {
-		t.Fatalf("entity should be revived: %+v", revived)
+	stillDead, _ := world.Snapshot().Entity(1)
+	if stillDead.Alive || stillDead.Stats.Health != 0 {
+		t.Fatalf("entity should remain dead: %+v", stillDead)
+	}
+}
+
+func TestHealClampsHealthAndDoesNotRevive(t *testing.T) {
+	world := testWorld(t)
+	if _, err := world.ApplyBatch([]Command{Heal(1, 500)}, 0); err != nil {
+		t.Fatalf("heal living entity: %v", err)
+	}
+	entity, _ := world.Snapshot().Entity(1)
+	if entity.Stats.Health != entity.Stats.MaxHealth || !entity.Alive {
+		t.Fatalf("heal should clamp to max health: %+v", entity)
+	}
+
+	if _, err := world.ApplyBatch([]Command{Damage(2, 1, 500)}, 2); err != nil {
+		t.Fatalf("lethal damage: %v", err)
+	}
+	if _, err := world.ApplyBatch([]Command{Heal(1, 25)}, 0); err != nil {
+		t.Fatalf("heal dead entity: %v", err)
+	}
+	entity, _ = world.Snapshot().Entity(1)
+	if entity.Alive || entity.Stats.Health != 0 {
+		t.Fatalf("heal should not revive: %+v", entity)
+	}
+}
+
+func TestDeadEntityDoesNotOccupyItsPosition(t *testing.T) {
+	world := testWorld(t)
+	if _, err := world.ApplyBatch([]Command{Damage(1, 2, 50)}, 2); err != nil {
+		t.Fatalf("kill blocker: %v", err)
+	}
+	if world.Snapshot().PositionOccupied(Vec2{X: 1, Y: 0}, 1) {
+		t.Fatal("dead entity should not occupy its position")
+	}
+	if _, err := world.ApplyBatch([]Command{Move(1, 1, 0)}, 0); err != nil {
+		t.Fatalf("move onto dead entity's position: %v", err)
 	}
 }
 

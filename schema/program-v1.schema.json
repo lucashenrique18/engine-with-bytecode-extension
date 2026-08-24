@@ -70,7 +70,7 @@
                   "get_health", "get_wisdom", "get_attack",
                   "add", "sub",
                   "set_health", "set_wisdom", "set_attack",
-                  "move", "damage", "play_sound", "spawn_particles", "halt"
+                  "move", "damage", "heal", "play_sound", "spawn_particles", "halt"
                 ]
               }
             }

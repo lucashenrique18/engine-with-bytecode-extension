@@ -111,6 +111,8 @@ func compileInstruction(source instructionDocument) (Instruction, error) {
 		return PlaySound(), nil
 	case "spawn_particles":
 		return SpawnParticles(), nil
+	case "heal":
+		return Heal(), nil
 	case "halt":
 		return Halt(), nil
 	default:

@@ -50,11 +50,8 @@ generates one JSON document per program:
   "trigger": { "kind": "event", "event": "attack" },
   "instructions": [
     { "op": "event_target" },
-    { "op": "event_target" },
-    { "op": "get_health" },
     { "op": "push_int", "value": 5 },
-    { "op": "add" },
-    { "op": "set_health" }
+    { "op": "heal" }
   ]
 }
 ```
@@ -86,6 +83,7 @@ top of the stack.
 | `get_attack` | `[entity] → [attack]` |
 | `add` / `sub` | `[left, right] → [result]` |
 | `set_health` | `[entity, value] → []` |
+| `heal` | `[entity, amount] → []` |
 | `set_wisdom` | `[entity, value] → []` |
 | `set_attack` | `[entity, value] → []` |
 | `move` | `[entity, dx, dy] → []` |
@@ -96,6 +94,9 @@ top of the stack.
 The `attack` and `death` events expose `source`, `target`, and `amount`. An event
 produced during a tick only triggers scripts on the following tick, preventing
 recursion within the same update.
+
+`heal` clamps health to the entity's maximum and does nothing for dead entities.
+`set_health` assigns an exact value but cannot revive a dead entity.
 
 ## Go assembler
 

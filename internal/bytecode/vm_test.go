@@ -43,11 +43,8 @@ func TestVMReadsEventData(t *testing.T) {
 	world := bytecodeTestWorld(t)
 	program, err := NewProgram("heal", EventTrigger(engine.EventAttack),
 		EventTarget(),
-		EventTarget(),
-		GetHealth(),
 		PushInt(5),
-		Add(),
-		SetHealth(),
+		Heal(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +54,7 @@ func TestVMReadsEventData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(commands) != 1 || commands[0].Kind != engine.CommandSetHealth || commands[0].Value != 50 {
+	if len(commands) != 1 || commands[0].Kind != engine.CommandHeal || commands[0].Value != 5 {
 		t.Fatalf("unexpected commands: %+v", commands)
 	}
 }
