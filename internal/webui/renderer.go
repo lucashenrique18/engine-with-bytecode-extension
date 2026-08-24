@@ -114,8 +114,9 @@ type executionStepDTO struct {
 }
 
 type streamMessage struct {
-	id   uint64
-	data []byte
+	event string
+	id    uint64
+	data  []byte
 }
 
 // Renderer assembles engine and VM observations into retained browser frames.
@@ -123,6 +124,7 @@ type streamMessage struct {
 type Renderer struct {
 	mu           sync.Mutex
 	catalog      []byte
+	control      []byte
 	pending      frameDTO
 	history      []streamMessage
 	nextSequence uint64
@@ -159,7 +161,47 @@ func New(programs []*bytecode.Program, issues []error) *Renderer {
 		}
 	}
 	catalogJSON, _ := json.Marshal(catalog)
-	return &Renderer{catalog: catalogJSON, pending: newFrameDTO(), clients: make(map[uint64]chan streamMessage)}
+	controlJSON, _ := json.Marshal(engine.MatchState{
+		Status: engine.MatchIdle, Mode: engine.MatchContinuous, TickMS: 500,
+	})
+	return &Renderer{
+		catalog: catalogJSON, control: controlJSON,
+		pending: newFrameDTO(), clients: make(map[uint64]chan streamMessage),
+	}
+}
+
+// ObserveMatchState publishes the authoritative controller state independently
+// from tick frames, so pausing and resuming are immediately visible to all tabs.
+func (renderer *Renderer) ObserveMatchState(state engine.MatchState) {
+	data, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	renderer.mu.Lock()
+	defer renderer.mu.Unlock()
+	renderer.control = data
+	renderer.broadcastLocked(streamMessage{event: "control", data: data})
+}
+
+// ObserveMatchReset drops every retained frame and tells connected tabs to
+// clear presentation state before the next idle control update.
+func (renderer *Renderer) ObserveMatchReset() {
+	renderer.mu.Lock()
+	defer renderer.mu.Unlock()
+	renderer.pending = newFrameDTO()
+	renderer.history = nil
+	renderer.broadcastLocked(streamMessage{event: "reset", data: []byte("{}")})
+}
+
+func (renderer *Renderer) broadcastLocked(message streamMessage) {
+	for id, client := range renderer.clients {
+		select {
+		case client <- message:
+		default:
+			close(client)
+			delete(renderer.clients, id)
+		}
+	}
 }
 
 // Observe implements engine.Observer.
@@ -234,7 +276,7 @@ func (renderer *Renderer) publishLocked() {
 	if err != nil {
 		return
 	}
-	message := streamMessage{id: renderer.nextSequence, data: data}
+	message := streamMessage{event: "frame", id: renderer.nextSequence, data: data}
 	renderer.history = append(renderer.history, message)
 	if len(renderer.history) > historyLimit {
 		renderer.history = append([]streamMessage(nil), renderer.history[len(renderer.history)-historyLimit:]...)
@@ -271,9 +313,10 @@ func eventToDTO(event engine.Event) eventDTO {
 
 func effectToDTO(effect engine.Effect) effectDTO {
 	kind := "unknown"
-	if effect.Kind == engine.EffectSound {
+	switch effect.Kind {
+	case engine.EffectSound:
 		kind = "sound"
-	} else if effect.Kind == engine.EffectParticles {
+	case engine.EffectParticles:
 		kind = "particles"
 	}
 	return effectDTO{Kind: kind, EffectID: effect.EffectID, EntityID: effect.EntityID}

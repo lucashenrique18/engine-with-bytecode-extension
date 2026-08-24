@@ -14,13 +14,21 @@ go run ./cmd/game
 ```
 
 The command starts an educational dashboard at `http://127.0.0.1:8080`. Open
-that URL in a browser to watch the simulation. The engine uses 500 ms ticks and
-runs until one fighter remains or it receives a sigterm. The parameters can be
-changed:
+that URL in a browser, choose the run mode and, for continuous mode, the tick
+speed, then start the match.
+The default is continuous mode with 500 ms ticks. The dashboard stays available
+after one fighter remains and the process runs until it receives a sigterm. The
+startup defaults can be changed:
 
 ```sh
 go run ./cmd/game -tick 1s -scripts ./scripts -http 127.0.0.1:9090
 ```
+
+The `-tick` value seeds the continuous-mode browser form and must use whole
+milliseconds between 100 ms and 10 seconds. Once started, a continuous match can
+be paused and resumed. Step-by-step mode has no speed setting and advances
+exactly one tick per click. After completion, **New match** clears the previous
+frames and creates a fresh world, engine, and bytecode runtime.
 
 Scripts are read only at startup. An invalid file is reported and ignored; a
 runtime failure disables only the affected program.
@@ -30,16 +38,35 @@ runtime failure disables only the affected program.
 The dependency-free browser UI is embedded in the Go binary. It displays:
 
 - the animated grid, health, stats, movement, combat, deaths, sounds, and particles;
+- shared start, pause/resume, and single-tick controls for every connected tab;
 - the ordered phases of every deterministic tick;
 - dispatched events, atomic command batches, and events deferred to the next tick;
 - loaded program triggers and disassembled bytecode;
 - every VM instruction with its byte offset, operand, stack before and after,
   emitted command, and failure state.
 
-The browser receives completed tick frames over server-sent events. The latest
-256 frames are retained for new or reconnecting tabs. Rendering remains
-observational: the UI only sees detached snapshots and diagnostics and cannot
-mutate the world.
+The browser receives completed tick frames and authoritative control state over
+server-sent events. The latest 256 frames are retained for new or reconnecting
+tabs. Rendering remains observational: the UI only sees detached snapshots and
+diagnostics. Control commands schedule deterministic engine ticks but cannot
+mutate the world directly.
+
+## Match control API
+
+The dashboard sends serialized commands to `POST /api/match/commands`.
+Continuous start includes a tick duration:
+
+```json
+{"action":"start","mode":"continuous","tick_ms":500}
+```
+
+Step-by-step start omits it: `{"action":"start","mode":"step"}`. The remaining
+commands are `{"action":"step"}`, `{"action":"pause"}`, `{"action":"resume"}`,
+and `{"action":"reset"}` after completion. Successful responses and `control`
+SSE events use the same state shape; `tick_ms` is omitted in step mode. Malformed
+commands return HTTP 400 and commands that conflict with the current state
+return HTTP 409. Reset also emits an SSE `reset` event so every connected tab
+clears the previous match together.
 
 ## Game model
 

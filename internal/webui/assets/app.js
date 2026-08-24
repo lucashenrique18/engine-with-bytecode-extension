@@ -4,7 +4,8 @@ const colors = {
 };
 
 const state = {
-  tokens: new Map(), previous: new Map(), activity: [], seenExecutions: new Set(), phaseTimers: []
+  tokens: new Map(), previous: new Map(), activity: [], seenExecutions: new Set(), phaseTimers: [],
+  control: {status: 'idle', mode: 'continuous', tick_ms: 500}, commandPending: false
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -17,7 +18,129 @@ const source = new EventSource('/events');
 source.addEventListener('open', () => setConnection('live'));
 source.addEventListener('error', () => setConnection('offline'));
 source.addEventListener('catalog', event => renderCatalog(JSON.parse(event.data)));
+source.addEventListener('control', event => renderControl(JSON.parse(event.data)));
+source.addEventListener('reset', resetDashboard);
 source.addEventListener('frame', event => renderFrame(JSON.parse(event.data)));
+
+$('#tick-speed').addEventListener('change', updateSpeedControlsVisibility);
+document.querySelectorAll('input[name="mode"]').forEach(input => {
+  input.addEventListener('change', updateSpeedControlsVisibility);
+});
+$('#match-controls').addEventListener('submit', event => {
+  event.preventDefault();
+  submitMatchCommand();
+});
+
+function updateSpeedControlsVisibility() {
+  const stepMode = document.querySelector('input[name="mode"]:checked')?.value === 'step';
+  $('#tick-speed-control').classList.toggle('hidden', stepMode);
+  $('#custom-speed-control').classList.toggle('hidden', stepMode || $('#tick-speed').value !== 'custom');
+}
+
+function renderControl(control, preserveIdleSelection = false) {
+  state.control = control;
+  const status = $('#run-status');
+  status.textContent = control.status;
+  status.className = `pill ${control.status}`;
+
+  const idle = control.status === 'idle';
+  const applyConfiguration = !idle || !preserveIdleSelection;
+  document.querySelectorAll('input[name="mode"]').forEach(input => {
+    if (applyConfiguration) input.checked = input.value === control.mode;
+    input.disabled = !idle || state.commandPending;
+  });
+  const speed = $('#tick-speed');
+  const customSpeed = $('#custom-tick-speed');
+  if (applyConfiguration && control.mode === 'continuous') {
+    const preset = [...speed.options].some(option => option.value === String(control.tick_ms));
+    speed.value = preset ? String(control.tick_ms) : 'custom';
+    customSpeed.value = control.tick_ms;
+  }
+  speed.disabled = !idle || state.commandPending;
+  customSpeed.disabled = !idle || state.commandPending;
+  updateSpeedControlsVisibility();
+
+  const button = $('#match-command');
+  button.disabled = state.commandPending;
+  if (state.commandPending) button.textContent = 'Sending…';
+  else if (idle) button.textContent = 'Start match';
+  else if (control.status === 'completed') button.textContent = 'New match';
+  else if (control.mode === 'step') button.textContent = 'Next tick';
+  else if (control.status === 'running') button.textContent = 'Pause';
+  else if (control.status === 'paused') button.textContent = 'Continue';
+}
+
+async function submitMatchCommand() {
+  if (state.commandPending) return;
+  const controlBeforeCommand = state.control;
+  let command;
+  if (state.control.status === 'idle') {
+    const mode = document.querySelector('input[name="mode"]:checked').value;
+    command = {action: 'start', mode};
+    if (mode === 'continuous') {
+      const selectedSpeed = $('#tick-speed').value;
+      const tickMS = Number(selectedSpeed === 'custom' ? $('#custom-tick-speed').value : selectedSpeed);
+      if (!Number.isInteger(tickMS) || tickMS < 100 || tickMS > 10000) {
+        $('#control-error').textContent = 'Tick speed must be an integer between 100 and 10000 ms.';
+        return;
+      }
+      command.tick_ms = tickMS;
+    }
+  } else if (state.control.status === 'completed') {
+    command = {action: 'reset'};
+  } else if (state.control.mode === 'step') {
+    command = {action: 'step'};
+  } else if (state.control.status === 'running') {
+    command = {action: 'pause'};
+  } else {
+    command = {action: 'resume'};
+  }
+
+  state.commandPending = true;
+  $('#control-error').textContent = '';
+  renderControl(state.control, true);
+  try {
+    const response = await fetch('/api/match/commands', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(command)
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || `Command failed (${response.status})`);
+    state.commandPending = false;
+    renderControl(state.control === controlBeforeCommand ? payload : state.control);
+  } catch (error) {
+    state.commandPending = false;
+    $('#control-error').textContent = error.message;
+    renderControl(state.control, state.control.status === 'idle');
+  }
+}
+
+function resetDashboard() {
+  state.phaseTimers.forEach(clearTimeout);
+  state.phaseTimers = [];
+  state.tokens.forEach(token => token.remove());
+  state.tokens.clear();
+  state.previous.clear();
+  state.activity = [];
+  state.seenExecutions.clear();
+  $('#effects-layer').replaceChildren();
+  const board = $('#board');
+  if (!board.querySelector('.empty-state')) {
+    board.insertAdjacentHTML('beforeend', '<div class="empty-state">Waiting for tick zero…</div>');
+  }
+  $('#tick').textContent = '0';
+  $('#survivors').textContent = '—';
+  $('#dimensions').textContent = '— × —';
+  $('#sound-indicator').querySelector('strong').textContent = 'quiet';
+  $('#legend').replaceChildren();
+  $('#entities').replaceChildren();
+  $('#activity').innerHTML = '<p class="muted">No engine activity yet.</p>';
+  $('#traces').innerHTML = '<p class="muted">Program executions will appear here.</p>';
+  document.querySelectorAll('#phases > div').forEach(node => node.classList.remove('active', 'seen'));
+  document.querySelectorAll('.program-state').forEach(status => {
+    status.textContent = 'enabled';
+    status.classList.remove('disabled');
+  });
+}
 
 function setConnection(status) {
   const node = $('#connection');
@@ -55,9 +178,6 @@ function renderFrame(frame) {
   $('#dimensions').textContent = `${frame.width} × ${frame.height}`;
   const survivors = frame.entities.filter(entity => entity.alive).length;
   $('#survivors').textContent = survivors;
-  const status = $('#run-status');
-  status.textContent = frame.status;
-  status.className = `pill ${frame.status}`;
   if (frame.status === 'completed') setConnection('live');
 
   animatePhases(frame.phases);

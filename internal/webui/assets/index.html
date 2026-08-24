@@ -35,7 +35,32 @@
 
     <section class="side-column">
       <article class="card pipeline-card">
-        <div class="section-heading"><div><p class="eyebrow">Update loop</p><h2>Tick phases</h2></div><span id="run-status" class="pill running">running</span></div>
+        <div class="section-heading"><div><p class="eyebrow">Update loop</p><h2>Match controls</h2></div><span id="run-status" class="pill idle">idle</span></div>
+        <form id="match-controls" class="match-controls">
+          <fieldset id="mode-controls">
+            <legend>Mode</legend>
+            <label><input type="radio" name="mode" value="continuous" checked> Continuous</label>
+            <label><input type="radio" name="mode" value="step"> Step by step</label>
+          </fieldset>
+          <label id="tick-speed-control" class="speed-control" for="tick-speed">
+            <span>Tick speed</span>
+            <select id="tick-speed">
+              <option value="100">100 ms</option>
+              <option value="250">250 ms</option>
+              <option value="500" selected>500 ms</option>
+              <option value="1000">1000 ms</option>
+              <option value="2000">2000 ms</option>
+              <option value="custom">Custom</option>
+            </select>
+          </label>
+          <label id="custom-speed-control" class="speed-control hidden" for="custom-tick-speed">
+            <span>Custom milliseconds</span>
+            <input id="custom-tick-speed" type="number" min="100" max="10000" step="1" value="500">
+          </label>
+          <button id="match-command" type="submit">Start match</button>
+          <p id="control-error" class="control-error" role="alert"></p>
+        </form>
+        <div class="subsection-heading"><p class="eyebrow">Tick phases</p></div>
         <div id="phases" class="phases">
           <div data-phase="previous_events"><b>1</b><span>Previous events</span></div>
           <div data-phase="interval_scripts"><b>2</b><span>Interval scripts</span></div>

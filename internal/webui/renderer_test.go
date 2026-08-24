@@ -3,16 +3,29 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"bytecode-example/internal/bytecode"
 	"bytecode-example/internal/engine"
 )
+
+type commandStub struct {
+	state engine.MatchState
+	err   error
+	got   engine.MatchCommand
+}
+
+func (stub *commandStub) Command(_ context.Context, command engine.MatchCommand) (engine.MatchState, error) {
+	stub.got = command
+	return stub.state, stub.err
+}
 
 func TestRendererAssemblesStartupFrameAndVMTrace(t *testing.T) {
 	world, err := engine.NewWorld(3, 3)
@@ -76,7 +89,7 @@ func TestRendererAssemblesStartupFrameAndVMTrace(t *testing.T) {
 
 func TestRendererBoundsHistoryAndDisconnectsSlowClient(t *testing.T) {
 	renderer := New(nil, nil)
-	_, _, clientID, messages := renderer.subscribe(0)
+	_, _, _, clientID, messages := renderer.subscribe(0)
 	for tick := 0; tick < historyLimit+20; tick++ {
 		renderer.Render(uint64(tick), emptySnapshot(t))
 		renderer.Observe(engine.Observation{
@@ -108,12 +121,36 @@ func TestHTTPAssetsHealthAndSSEReplay(t *testing.T) {
 	renderer.Render(0, emptySnapshot(t))
 	renderer.Observe(engine.Observation{Kind: engine.ObservationRenderCompleted, Phase: engine.PhaseRender})
 
-	handler := renderer.Handler()
+	handler := renderer.Handler(nil)
 	for path, content := range map[string]string{"/": "Bytecode Engine", "/styles.css": "--mint", "/app.js": "EventSource"} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), content) {
 			t.Fatalf("GET %s: status=%d body missing %q", path, response.Code, content)
+		}
+	}
+	for path, content := range map[string]string{"/": "match-controls", "/app.js": "/api/match/commands"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), content) {
+			t.Fatalf("GET %s: status=%d body missing %q", path, response.Code, content)
+		}
+	}
+	root := httptest.NewRecorder()
+	handler.ServeHTTP(root, httptest.NewRequest(http.MethodGet, "/", nil))
+	for _, content := range []string{
+		`value="continuous"`, `value="step"`, `value="100"`, `value="250"`,
+		`value="500"`, `value="1000"`, `value="2000"`, `tick-speed-control`, `custom-tick-speed`,
+	} {
+		if !strings.Contains(root.Body.String(), content) {
+			t.Errorf("dashboard HTML missing %q", content)
+		}
+	}
+	app := httptest.NewRecorder()
+	handler.ServeHTTP(app, httptest.NewRequest(http.MethodGet, "/app.js", nil))
+	for _, content := range []string{`command = {action: 'reset'}`, `mode === 'continuous'`, `source.addEventListener('reset'`} {
+		if !strings.Contains(app.Body.String(), content) {
+			t.Errorf("dashboard JavaScript missing %q", content)
 		}
 	}
 	health := httptest.NewRecorder()
@@ -129,11 +166,139 @@ func TestHTTPAssetsHealthAndSSEReplay(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request.WithContext(ctx))
 	body := response.Body.String()
-	if !strings.Contains(body, "event: catalog") || !strings.Contains(body, "id: 1\nevent: frame") {
+	if !strings.Contains(body, "event: catalog") || !strings.Contains(body, "event: control") || !strings.Contains(body, "id: 1\nevent: frame") {
 		t.Fatalf("unexpected SSE replay: %q", body)
 	}
 	if response.Header().Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("unexpected SSE content type %q", response.Header().Get("Content-Type"))
+	}
+}
+
+func TestHTTPMatchCommandsValidateAndMapErrors(t *testing.T) {
+	renderer := New(nil, nil)
+	stub := &commandStub{state: engine.MatchState{
+		Status: engine.MatchRunning, Mode: engine.MatchContinuous, TickMS: 250,
+	}}
+	handler := renderer.Handler(stub)
+	request := httptest.NewRequest(http.MethodPost, "/api/match/commands", strings.NewReader(
+		`{"action":"start","mode":"continuous","tick_ms":250}`,
+	))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || stub.got.Action != engine.MatchStart || stub.got.TickMS != 250 {
+		t.Fatalf("valid command: status=%d command=%+v body=%q", response.Code, stub.got, response.Body.String())
+	}
+	var state engine.MatchState
+	if err := json.Unmarshal(response.Body.Bytes(), &state); err != nil || state != stub.state {
+		t.Fatalf("response state=%+v err=%v", state, err)
+	}
+
+	invalid := httptest.NewRecorder()
+	handler.ServeHTTP(invalid, httptest.NewRequest(http.MethodPost, "/api/match/commands", strings.NewReader(
+		`{"action":"start","extra":true}`,
+	)))
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("invalid JSON status=%d body=%q", invalid.Code, invalid.Body.String())
+	}
+
+	stub.err = errors.Join(engine.ErrInvalidMatchState, errors.New("already started"))
+	conflict := httptest.NewRecorder()
+	handler.ServeHTTP(conflict, httptest.NewRequest(http.MethodPost, "/api/match/commands", strings.NewReader(
+		`{"action":"start","mode":"step"}`,
+	)))
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("conflict status=%d body=%q", conflict.Code, conflict.Body.String())
+	}
+
+	stub.err = engine.ErrInvalidMatchCommand
+	badCommand := httptest.NewRecorder()
+	handler.ServeHTTP(badCommand, httptest.NewRequest(http.MethodPost, "/api/match/commands", strings.NewReader(
+		`{"action":"unknown"}`,
+	)))
+	if badCommand.Code != http.StatusBadRequest {
+		t.Fatalf("bad command status=%d body=%q", badCommand.Code, badCommand.Body.String())
+	}
+
+	stub.err = nil
+	stub.state = engine.MatchState{Status: engine.MatchIdle, Mode: engine.MatchContinuous, TickMS: 500}
+	reset := httptest.NewRecorder()
+	handler.ServeHTTP(reset, httptest.NewRequest(http.MethodPost, "/api/match/commands", strings.NewReader(
+		`{"action":"reset"}`,
+	)))
+	if reset.Code != http.StatusOK || stub.got.Action != engine.MatchReset {
+		t.Fatalf("reset status=%d command=%+v body=%q", reset.Code, stub.got, reset.Body.String())
+	}
+}
+
+func TestControlStateIsCurrentAndBroadcastToEveryTab(t *testing.T) {
+	renderer := New(nil, nil)
+	_, initial, _, firstID, firstMessages := renderer.subscribe(0)
+	_, _, _, secondID, secondMessages := renderer.subscribe(0)
+	defer renderer.unsubscribe(firstID)
+	defer renderer.unsubscribe(secondID)
+	var initialState engine.MatchState
+	if err := json.Unmarshal(initial, &initialState); err != nil || initialState.Status != engine.MatchIdle || initialState.TickMS != 500 {
+		t.Fatalf("initial control=%+v err=%v", initialState, err)
+	}
+
+	want := engine.MatchState{Status: engine.MatchPaused, Mode: engine.MatchContinuous, TickMS: 1000}
+	renderer.ObserveMatchState(want)
+	for index, messages := range []<-chan streamMessage{firstMessages, secondMessages} {
+		select {
+		case message := <-messages:
+			var got engine.MatchState
+			if message.event != "control" {
+				t.Fatalf("client %d event=%q, want control", index, message.event)
+			}
+			if err := json.Unmarshal(message.data, &got); err != nil || got != want {
+				t.Fatalf("client %d state=%+v err=%v", index, got, err)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("client %d did not receive control update", index)
+		}
+	}
+	renderer.mu.Lock()
+	historyLength := len(renderer.history)
+	renderer.mu.Unlock()
+	if historyLength != 0 {
+		t.Fatalf("control update added %d entries to frame history", historyLength)
+	}
+}
+
+func TestMatchResetClearsFrameHistoryAndNotifiesTabs(t *testing.T) {
+	renderer := New(nil, nil)
+	renderer.Render(1, emptySnapshot(t))
+	renderer.Observe(engine.Observation{Kind: engine.ObservationRenderCompleted, Tick: 1, Phase: engine.PhaseRender})
+	_, _, _, clientID, messages := renderer.subscribe(0)
+	defer renderer.unsubscribe(clientID)
+
+	renderer.ObserveMatchReset()
+	select {
+	case message := <-messages:
+		if message.event != "reset" {
+			t.Fatalf("event=%q, want reset", message.event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("connected tab did not receive reset")
+	}
+	renderer.mu.Lock()
+	historyLength := len(renderer.history)
+	pendingTick := renderer.pending.Tick
+	renderer.mu.Unlock()
+	if historyLength != 0 || pendingTick != 0 {
+		t.Fatalf("after reset history=%d pending tick=%d", historyLength, pendingTick)
+	}
+	_, _, replay, newClientID, _ := renderer.subscribe(0)
+	renderer.unsubscribe(newClientID)
+	if len(replay) != 0 {
+		t.Fatalf("new tab received %d frames from the previous match", len(replay))
+	}
+	renderer.Render(0, emptySnapshot(t))
+	renderer.Observe(engine.Observation{Kind: engine.ObservationRenderCompleted, Tick: 0, Phase: engine.PhaseRender})
+	_, _, replay, reconnectID, _ := renderer.subscribe(1)
+	renderer.unsubscribe(reconnectID)
+	if len(replay) != 1 || replay[0].id != 2 {
+		t.Fatalf("new match replay=%+v, want frame id 2", replay)
 	}
 }
 

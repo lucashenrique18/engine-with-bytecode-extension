@@ -30,16 +30,11 @@ func (consoleEffects) SpawnParticles(particleID int32, entityID engine.EntityID)
 
 func main() {
 	scriptsPath := flag.String("scripts", "scripts", "JSON scripts directory")
-	tickStep := flag.Duration("tick", 500*time.Millisecond, "duration of each tick")
+	tickStep := flag.Duration("tick", 500*time.Millisecond, "initial tick duration shown in the dashboard")
 	httpAddress := flag.String("http", "127.0.0.1:8080", "dashboard listen address")
 	flag.Parse()
 
 	logger := log.New(os.Stdout, "", log.LstdFlags)
-	world, err := game.NewDemoWorld()
-	if err != nil {
-		logger.Fatalf("create world: %v", err)
-	}
-
 	programs, issues := bytecode.LoadDirectory(*scriptsPath)
 	for _, issue := range issues {
 		logger.Printf("[Bytecode] script skipped: %v", issue)
@@ -47,32 +42,43 @@ func main() {
 	logger.Printf("[Bytecode] %d program(s) loaded", len(programs))
 
 	dashboard := webui.New(programs, issues)
+	effects := consoleEffects{}
+	newGameEngine := func() (*engine.Engine, error) {
+		world, err := game.NewDemoWorld()
+		if err != nil {
+			return nil, fmt.Errorf("create world: %w", err)
+		}
+		gameEngine, err := engine.New(world, engine.Config{
+			Effects: effects, Renderer: dashboard, Observer: dashboard, Logger: logger,
+		})
+		if err != nil {
+			return nil, err
+		}
+		gameEngine.AddExtension(bytecode.NewRuntime(programs, logger, dashboard))
+		gameEngine.AddSystem(game.NewSimulation())
+		return gameEngine, nil
+	}
+	controller, err := engine.NewMatchController(newGameEngine, *tickStep, dashboard)
+	if err != nil {
+		logger.Fatalf("create match controller: %v", err)
+	}
+
 	listener, err := net.Listen("tcp", *httpAddress)
 	if err != nil {
 		logger.Fatalf("start dashboard listener: %v", err)
 	}
 	httpServer := &http.Server{
-		Handler: dashboard.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
+		Handler: dashboard.Handler(controller), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
 	}
 	serverErrors := make(chan error, 1)
 	go func() { serverErrors <- httpServer.Serve(listener) }()
 	logger.Printf("Dashboard: http://%s", listener.Addr())
 
-	effects := consoleEffects{}
-	gameEngine, err := engine.New(world, engine.Config{
-		Step: *tickStep, Effects: effects, Renderer: dashboard, Observer: dashboard, Logger: logger,
-	})
-	if err != nil {
-		logger.Fatalf("create engine: %v", err)
-	}
-	gameEngine.AddExtension(bytecode.NewRuntime(programs, logger, dashboard))
-	gameEngine.AddSystem(game.NewSimulation())
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	logger.Printf("Engine started; press Ctrl+C to stop")
+	logger.Printf("Match is idle; use the dashboard to start it (Ctrl+C stops the server)")
 	engineErrors := make(chan error, 1)
-	go func() { engineErrors <- gameEngine.Run(ctx) }()
+	go func() { engineErrors <- controller.Run(ctx) }()
 
 	var engineErr error
 	var serverErr error
@@ -81,8 +87,6 @@ func main() {
 	select {
 	case engineErr = <-engineErrors:
 		engineFinished = true
-		// Give a connected browser a brief opportunity to receive the final frame.
-		time.Sleep(200 * time.Millisecond)
 	case serverErr = <-serverErrors:
 		serverFinished = true
 		stop()

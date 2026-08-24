@@ -1,19 +1,29 @@
 package webui
 
 import (
+	"context"
 	"embed"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"bytecode-example/internal/engine"
 )
 
 //go:embed assets/*
 var assetFiles embed.FS
 
-// Handler returns the dashboard, health check, and event stream routes.
-func (renderer *Renderer) Handler() http.Handler {
+type matchCommander interface {
+	Command(context.Context, engine.MatchCommand) (engine.MatchState, error)
+}
+
+// Handler returns the dashboard, match command, health check, and event stream routes.
+func (renderer *Renderer) Handler(commander matchCommander) http.Handler {
 	assets, err := fs.Sub(assetFiles, "assets")
 	if err != nil {
 		panic(err)
@@ -25,8 +35,54 @@ func (renderer *Renderer) Handler() http.Handler {
 		_, _ = response.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("GET /events", renderer.serveEvents)
+	mux.HandleFunc("POST /api/match/commands", func(response http.ResponseWriter, request *http.Request) {
+		renderer.serveCommand(response, request, commander)
+	})
 	mux.Handle("GET /", withSecurityHeaders(http.FileServer(http.FS(assets))))
 	return mux
+}
+
+func (renderer *Renderer) serveCommand(response http.ResponseWriter, request *http.Request, commander matchCommander) {
+	if commander == nil {
+		writeJSON(response, http.StatusServiceUnavailable, map[string]string{"error": "match controller is unavailable"})
+		return
+	}
+	request.Body = http.MaxBytesReader(response, request.Body, 64<<10)
+	decoder := json.NewDecoder(request.Body)
+	decoder.DisallowUnknownFields()
+	var command engine.MatchCommand
+	if err := decoder.Decode(&command); err != nil {
+		writeJSON(response, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid command: %v", err)})
+		return
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		message := "multiple JSON values"
+		if err != nil {
+			message = err.Error()
+		}
+		writeJSON(response, http.StatusBadRequest, map[string]string{"error": "invalid command: " + message})
+		return
+	}
+
+	state, err := commander.Command(request.Context(), command)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, engine.ErrInvalidMatchCommand) {
+			status = http.StatusBadRequest
+		} else if errors.Is(err, engine.ErrInvalidMatchState) {
+			status = http.StatusConflict
+		}
+		writeJSON(response, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(response, http.StatusOK, state)
+}
+
+func writeJSON(response http.ResponseWriter, status int, value any) {
+	response.Header().Set("Content-Type", "application/json; charset=utf-8")
+	response.WriteHeader(status)
+	_ = json.NewEncoder(response).Encode(value)
 }
 
 func (renderer *Renderer) serveEvents(response http.ResponseWriter, request *http.Request) {
@@ -42,7 +98,7 @@ func (renderer *Renderer) serveEvents(response http.ResponseWriter, request *htt
 		}
 	}
 
-	catalog, replay, clientID, messages := renderer.subscribe(lastID)
+	catalog, control, replay, clientID, messages := renderer.subscribe(lastID)
 	defer renderer.unsubscribe(clientID)
 	response.Header().Set("Content-Type", "text/event-stream")
 	response.Header().Set("Cache-Control", "no-cache")
@@ -51,8 +107,11 @@ func (renderer *Renderer) serveEvents(response http.ResponseWriter, request *htt
 	if _, err := fmt.Fprintf(response, "event: catalog\ndata: %s\n\n", catalog); err != nil {
 		return
 	}
+	if _, err := fmt.Fprintf(response, "event: control\ndata: %s\n\n", control); err != nil {
+		return
+	}
 	for _, message := range replay {
-		if !writeFrame(response, message) {
+		if !writeStreamMessage(response, message) {
 			return
 		}
 	}
@@ -63,7 +122,7 @@ func (renderer *Renderer) serveEvents(response http.ResponseWriter, request *htt
 		case <-request.Context().Done():
 			return
 		case message, open := <-messages:
-			if !open || !writeFrame(response, message) {
+			if !open || !writeStreamMessage(response, message) {
 				return
 			}
 			flusher.Flush()
@@ -71,25 +130,30 @@ func (renderer *Renderer) serveEvents(response http.ResponseWriter, request *htt
 	}
 }
 
-func writeFrame(response http.ResponseWriter, message streamMessage) bool {
-	_, err := fmt.Fprintf(response, "id: %d\nevent: frame\ndata: %s\n\n", message.id, message.data)
+func writeStreamMessage(response http.ResponseWriter, message streamMessage) bool {
+	var err error
+	if message.id > 0 {
+		_, err = fmt.Fprintf(response, "id: %d\nevent: %s\ndata: %s\n\n", message.id, message.event, message.data)
+	} else {
+		_, err = fmt.Fprintf(response, "event: %s\ndata: %s\n\n", message.event, message.data)
+	}
 	return err == nil
 }
 
-func (renderer *Renderer) subscribe(lastID uint64) ([]byte, []streamMessage, uint64, <-chan streamMessage) {
+func (renderer *Renderer) subscribe(lastID uint64) ([]byte, []byte, []streamMessage, uint64, <-chan streamMessage) {
 	renderer.mu.Lock()
 	defer renderer.mu.Unlock()
 	replay := make([]streamMessage, 0, len(renderer.history))
 	for _, message := range renderer.history {
 		if message.id > lastID {
-			replay = append(replay, streamMessage{id: message.id, data: append([]byte(nil), message.data...)})
+			replay = append(replay, streamMessage{event: message.event, id: message.id, data: append([]byte(nil), message.data...)})
 		}
 	}
 	renderer.nextClient++
 	id := renderer.nextClient
 	channel := make(chan streamMessage, clientQueueSize)
 	renderer.clients[id] = channel
-	return append([]byte(nil), renderer.catalog...), replay, id, channel
+	return append([]byte(nil), renderer.catalog...), append([]byte(nil), renderer.control...), replay, id, channel
 }
 
 func (renderer *Renderer) unsubscribe(id uint64) {
