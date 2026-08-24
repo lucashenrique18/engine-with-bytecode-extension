@@ -13,15 +13,33 @@ Go 1.26 or later is required.
 go run ./cmd/game
 ```
 
-The engine uses 500 ms ticks and runs until one fighter remains or it receives
-a sigterm. The parameters can be changed:
+The command starts an educational dashboard at `http://127.0.0.1:8080`. Open
+that URL in a browser to watch the simulation. The engine uses 500 ms ticks and
+runs until one fighter remains or it receives a sigterm. The parameters can be
+changed:
 
 ```sh
-go run ./cmd/game -tick 1s -scripts ./scripts
+go run ./cmd/game -tick 1s -scripts ./scripts -http 127.0.0.1:9090
 ```
 
 Scripts are read only at startup. An invalid file is reported and ignored; a
 runtime failure disables only the affected program.
+
+## Browser observatory
+
+The dependency-free browser UI is embedded in the Go binary. It displays:
+
+- the animated grid, health, stats, movement, combat, deaths, sounds, and particles;
+- the ordered phases of every deterministic tick;
+- dispatched events, atomic command batches, and events deferred to the next tick;
+- loaded program triggers and disassembled bytecode;
+- every VM instruction with its byte offset, operand, stack before and after,
+  emitted command, and failure state.
+
+The browser receives completed tick frames over server-sent events. The latest
+256 frames are retained for new or reconnecting tabs. Rendering remains
+observational: the UI only sees detached snapshots and diagnostics and cannot
+mutate the world.
 
 ## Game model
 

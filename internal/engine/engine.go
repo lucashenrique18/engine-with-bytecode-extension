@@ -40,6 +40,47 @@ type Renderer interface {
 	Render(tick uint64, snapshot Snapshot)
 }
 
+// Phase identifies the active part of a deterministic engine update.
+type Phase string
+
+const (
+	PhaseStartup         Phase = "startup"
+	PhasePreviousEvents  Phase = "previous_events"
+	PhaseIntervalScripts Phase = "interval_scripts"
+	PhaseSimulation      Phase = "simulation"
+	PhaseRender          Phase = "render"
+)
+
+// ObservationKind identifies one piece of structured engine diagnostics.
+type ObservationKind string
+
+const (
+	ObservationPhaseChanged    ObservationKind = "phase_changed"
+	ObservationEventDispatched ObservationKind = "event_dispatched"
+	ObservationBatchCommitted  ObservationKind = "batch_committed"
+	ObservationEngineStopped   ObservationKind = "engine_stopped"
+	ObservationRenderCompleted ObservationKind = "render_completed"
+)
+
+// Observation is a detached diagnostic record. Slice fields are copied before
+// the observer is called, so an observer can retain them safely.
+type Observation struct {
+	Kind     ObservationKind
+	Tick     uint64
+	Phase    Phase
+	Event    *Event
+	Commands []Command
+	Events   []Event
+	Effects  []Effect
+}
+
+// Observer receives structured diagnostics without gaining access to mutable
+// world state. Implementations should return quickly so observation remains
+// transparent to the deterministic loop.
+type Observer interface {
+	Observe(Observation)
+}
+
 // System is ordinary game logic run once per tick.
 type System interface {
 	Update(ctx *Context, tick uint64) error
@@ -59,6 +100,7 @@ type Config struct {
 	Clock    Clock
 	Effects  EffectSink
 	Renderer Renderer
+	Observer Observer
 	Logger   *log.Logger
 }
 
@@ -69,11 +111,13 @@ type Engine struct {
 	clock      Clock
 	effects    EffectSink
 	renderer   Renderer
+	observer   Observer
 	logger     *log.Logger
 	systems    []System
 	extensions []Extension
 	nextEvents []Event
 	tick       uint64
+	phase      Phase
 	started    bool
 	stopped    bool
 }
@@ -98,12 +142,15 @@ func New(world *World, config Config) (*Engine, error) {
 	if config.Renderer == nil {
 		config.Renderer = discardRenderer{}
 	}
+	if config.Observer == nil {
+		config.Observer = discardObserver{}
+	}
 	if config.Logger == nil {
 		config.Logger = log.Default()
 	}
 	return &Engine{
 		world: world, step: config.Step, clock: config.Clock,
-		effects: config.Effects, renderer: config.Renderer, logger: config.Logger,
+		effects: config.Effects, renderer: config.Renderer, observer: config.Observer, logger: config.Logger,
 	}, nil
 }
 
@@ -126,10 +173,13 @@ func (e *Engine) Start() {
 	}
 	e.started = true
 	ctx := &Context{engine: e}
+	e.changePhase(PhaseStartup)
 	for _, extension := range e.extensions {
 		extension.OnStart(ctx)
 	}
+	e.changePhase(PhaseRender)
 	e.renderer.Render(0, e.world.Snapshot())
+	e.observe(Observation{Kind: ObservationRenderCompleted})
 }
 
 // Tick advances the deterministic simulation once without waiting for a clock.
@@ -145,20 +195,27 @@ func (e *Engine) Tick() error {
 
 	currentEvents := e.nextEvents
 	e.nextEvents = nil
+	e.changePhase(PhasePreviousEvents)
 	for _, event := range currentEvents {
+		eventCopy := event
+		e.observe(Observation{Kind: ObservationEventDispatched, Event: &eventCopy})
 		for _, extension := range e.extensions {
 			extension.OnEvent(ctx, event)
 		}
 	}
+	e.changePhase(PhaseIntervalScripts)
 	for _, extension := range e.extensions {
 		extension.OnTick(ctx, e.tick)
 	}
+	e.changePhase(PhaseSimulation)
 	for _, system := range e.systems {
 		if err := system.Update(ctx, e.tick); err != nil {
 			return fmt.Errorf("tick %d: %w", e.tick, err)
 		}
 	}
+	e.changePhase(PhaseRender)
 	e.renderer.Render(e.tick, e.world.Snapshot())
+	e.observe(Observation{Kind: ObservationRenderCompleted})
 	return nil
 }
 
@@ -206,7 +263,13 @@ func (ctx *Context) Snapshot() Snapshot { return ctx.engine.world.Snapshot() }
 
 // Stop completes the simulation after the active tick. Its final state is still
 // rendered, and subsequent calls to Tick are no-ops.
-func (ctx *Context) Stop() { ctx.engine.stopped = true }
+func (ctx *Context) Stop() {
+	if ctx.engine.stopped {
+		return
+	}
+	ctx.engine.stopped = true
+	ctx.engine.observe(Observation{Kind: ObservationEngineStopped})
+}
 
 // Apply validates and atomically commits a command batch. Events are deferred
 // to the next tick and effects are published only after commit.
@@ -217,6 +280,10 @@ func (ctx *Context) Apply(commands []Command) error {
 		return err
 	}
 	ctx.engine.nextEvents = append(ctx.engine.nextEvents, result.Events...)
+	ctx.engine.observe(Observation{
+		Kind: ObservationBatchCommitted, Commands: commands,
+		Events: result.Events, Effects: result.Effects,
+	})
 	for _, effect := range result.Effects {
 		switch effect.Kind {
 		case EffectSound:
@@ -226,6 +293,24 @@ func (ctx *Context) Apply(commands []Command) error {
 		}
 	}
 	return nil
+}
+
+func (e *Engine) changePhase(phase Phase) {
+	e.phase = phase
+	e.observe(Observation{Kind: ObservationPhaseChanged})
+}
+
+func (e *Engine) observe(observation Observation) {
+	observation.Tick = e.tick
+	observation.Phase = e.phase
+	if observation.Event != nil {
+		copy := *observation.Event
+		observation.Event = &copy
+	}
+	observation.Commands = append([]Command(nil), observation.Commands...)
+	observation.Events = append([]Event(nil), observation.Events...)
+	observation.Effects = append([]Effect(nil), observation.Effects...)
+	e.observer.Observe(observation)
 }
 
 func (ctx *Context) Logf(format string, values ...any) {
@@ -240,3 +325,7 @@ func (discardEffects) SpawnParticles(int32, EntityID) {}
 type discardRenderer struct{}
 
 func (discardRenderer) Render(uint64, Snapshot) {}
+
+type discardObserver struct{}
+
+func (discardObserver) Observe(Observation) {}

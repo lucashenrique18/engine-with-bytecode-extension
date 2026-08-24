@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -13,36 +15,23 @@ import (
 	"bytecode-example/internal/bytecode"
 	"bytecode-example/internal/engine"
 	"bytecode-example/internal/game"
+	"bytecode-example/internal/webui"
 )
 
-type consoleOutput struct{}
+type consoleEffects struct{}
 
-func (consoleOutput) PlaySound(soundID int32) {
+func (consoleEffects) PlaySound(soundID int32) {
 	fmt.Printf("[Sound] Playing sound effect ID %d\n", soundID)
 }
 
-func (consoleOutput) SpawnParticles(particleID int32, entityID engine.EntityID) {
+func (consoleEffects) SpawnParticles(particleID int32, entityID engine.EntityID) {
 	fmt.Printf("[Effect] Particles ID %d on entity %d\n", particleID, entityID)
-}
-
-func (consoleOutput) Render(tick uint64, snapshot engine.Snapshot) {
-	fmt.Printf("\n=== Tick %d ===\n", tick)
-	for _, entity := range snapshot.Entities() {
-		state := "alive"
-		if !entity.Alive {
-			state = "dead"
-		}
-		fmt.Printf(
-			"#%d %-8s %-7s HP %3d/%3d WIS %3d ATK %2d POS (%2d,%2d) %s\n",
-			entity.ID, entity.Name, entity.Kind, entity.Stats.Health, entity.Stats.MaxHealth,
-			entity.Stats.Wisdom, entity.Stats.Attack, entity.Pos.X, entity.Pos.Y, state,
-		)
-	}
 }
 
 func main() {
 	scriptsPath := flag.String("scripts", "scripts", "JSON scripts directory")
 	tickStep := flag.Duration("tick", 500*time.Millisecond, "duration of each tick")
+	httpAddress := flag.String("http", "127.0.0.1:8080", "dashboard listen address")
 	flag.Parse()
 
 	logger := log.New(os.Stdout, "", log.LstdFlags)
@@ -57,21 +46,67 @@ func main() {
 	}
 	logger.Printf("[Bytecode] %d program(s) loaded", len(programs))
 
-	output := consoleOutput{}
+	dashboard := webui.New(programs, issues)
+	listener, err := net.Listen("tcp", *httpAddress)
+	if err != nil {
+		logger.Fatalf("start dashboard listener: %v", err)
+	}
+	httpServer := &http.Server{
+		Handler: dashboard.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
+	}
+	serverErrors := make(chan error, 1)
+	go func() { serverErrors <- httpServer.Serve(listener) }()
+	logger.Printf("Dashboard: http://%s", listener.Addr())
+
+	effects := consoleEffects{}
 	gameEngine, err := engine.New(world, engine.Config{
-		Step: *tickStep, Effects: output, Renderer: output, Logger: logger,
+		Step: *tickStep, Effects: effects, Renderer: dashboard, Observer: dashboard, Logger: logger,
 	})
 	if err != nil {
 		logger.Fatalf("create engine: %v", err)
 	}
-	gameEngine.AddExtension(bytecode.NewRuntime(programs, logger))
+	gameEngine.AddExtension(bytecode.NewRuntime(programs, logger, dashboard))
 	gameEngine.AddSystem(game.NewSimulation())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	logger.Printf("Engine started; press Ctrl+C to stop")
-	if err := gameEngine.Run(ctx); err != nil {
-		logger.Fatalf("engine stopped with an error: %v", err)
+	engineErrors := make(chan error, 1)
+	go func() { engineErrors <- gameEngine.Run(ctx) }()
+
+	var engineErr error
+	var serverErr error
+	engineFinished := false
+	serverFinished := false
+	select {
+	case engineErr = <-engineErrors:
+		engineFinished = true
+		// Give a connected browser a brief opportunity to receive the final frame.
+		time.Sleep(200 * time.Millisecond)
+	case serverErr = <-serverErrors:
+		serverFinished = true
+		stop()
+	case <-ctx.Done():
+	}
+
+	stop()
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
+	shutdownErr := httpServer.Shutdown(shutdownCtx)
+	cancelShutdown()
+	if !engineFinished {
+		engineErr = <-engineErrors
+	}
+	if !serverFinished {
+		serverErr = <-serverErrors
+	}
+	if serverErr != nil && serverErr != http.ErrServerClosed {
+		logger.Printf("dashboard stopped with an error: %v", serverErr)
+	}
+	if shutdownErr != nil {
+		logger.Printf("dashboard shutdown: %v", shutdownErr)
+	}
+	if engineErr != nil {
+		logger.Fatalf("engine stopped with an error: %v", engineErr)
 	}
 	logger.Printf("Engine stopped")
 }

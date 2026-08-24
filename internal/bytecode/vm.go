@@ -19,13 +19,33 @@ func NewVM() *VM { return &VM{} }
 
 // Execute interprets one program against a detached world snapshot.
 func (vm *VM) Execute(program *Program, snapshot engine.Snapshot, event *engine.Event) ([]engine.Command, error) {
-	if program == nil {
-		return nil, fmt.Errorf("program is required")
-	}
-	return vm.executeCode(program.code, snapshot, event)
+	commands, _, err := vm.ExecuteTraced(program, snapshot, event)
+	return commands, err
 }
 
-func (vm *VM) executeCode(code []byte, snapshot engine.Snapshot, event *engine.Event) ([]engine.Command, error) {
+// ExecuteTraced interprets a program once and returns a detached instruction
+// trace alongside the usual command batch.
+func (vm *VM) ExecuteTraced(program *Program, snapshot engine.Snapshot, event *engine.Event) ([]engine.Command, ExecutionTrace, error) {
+	if program == nil {
+		err := fmt.Errorf("program is required")
+		return nil, ExecutionTrace{Error: err.Error()}, err
+	}
+	trace := ExecutionTrace{Program: program.Name, Trigger: program.Trigger}
+	if event != nil {
+		eventCopy := *event
+		trace.Event = &eventCopy
+	}
+	commands, err := vm.executeCode(program.code, snapshot, event, &trace)
+	trace.Commands = append([]engine.Command(nil), trace.Commands...)
+	if err != nil {
+		trace.Error = err.Error()
+		return nil, trace, err
+	}
+	trace.Success = true
+	return commands, trace, nil
+}
+
+func (vm *VM) executeCode(code []byte, snapshot engine.Snapshot, event *engine.Event, trace *ExecutionTrace) ([]engine.Command, error) {
 	vm.stackSize = 0
 	commands := make([]engine.Command, 0)
 	ip := 0
@@ -35,167 +55,187 @@ func (vm *VM) executeCode(code []byte, snapshot engine.Snapshot, event *engine.E
 		if steps >= maxExecutionSteps {
 			return nil, fmt.Errorf("execution step limit %d exceeded", maxExecutionSteps)
 		}
+		offset := ip
 		opcode := Opcode(code[ip])
 		ip++
+		step := InstructionTrace{
+			Index: steps, Offset: offset, Opcode: opcode.String(), StackBefore: vm.stackValues(),
+		}
+		commandStart := len(commands)
+		halt, operand, err := vm.executeInstruction(opcode, &ip, steps, code, snapshot, event, &commands)
+		step.Operand = operand
+		step.StackAfter = vm.stackValues()
+		step.EmittedCommands = append([]engine.Command(nil), commands[commandStart:]...)
+		if err != nil {
+			step.Error = err.Error()
+		}
+		trace.Steps = append(trace.Steps, step)
+		trace.Commands = append([]engine.Command(nil), commands...)
 		steps++
-
-		switch opcode {
-		case OpPushInt, OpPushEntity:
-			if ip+4 > len(code) {
-				return nil, fmt.Errorf("instruction %d has a truncated int32 operand", steps-1)
-			}
-			value := int32(binary.LittleEndian.Uint32(code[ip : ip+4]))
-			ip += 4
-			if opcode == OpPushEntity && value <= 0 {
-				return nil, fmt.Errorf("instruction %d has invalid entity ID %d", steps-1, value)
-			}
-			if err := vm.push(value); err != nil {
-				return nil, instructionError(steps, err)
-			}
-
-		case OpEventSource:
-			if event == nil {
-				return nil, fmt.Errorf("instruction %d requires an event context", steps-1)
-			}
-			if err := vm.push(int32(event.Source)); err != nil {
-				return nil, instructionError(steps, err)
-			}
-
-		case OpEventTarget:
-			if event == nil {
-				return nil, fmt.Errorf("instruction %d requires an event context", steps-1)
-			}
-			if err := vm.push(int32(event.Target)); err != nil {
-				return nil, instructionError(steps, err)
-			}
-
-		case OpEventAmount:
-			if event == nil {
-				return nil, fmt.Errorf("instruction %d requires an event context", steps-1)
-			}
-			if err := vm.push(event.Amount); err != nil {
-				return nil, instructionError(steps, err)
-			}
-
-		case OpGetHealth, OpGetWisdom, OpGetAttack:
-			rawID, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			entity, ok := snapshot.Entity(engine.EntityID(rawID))
-			if !ok {
-				return nil, fmt.Errorf("instruction %d references missing entity %d", steps-1, rawID)
-			}
-			value := entity.Stats.Health
-			switch opcode {
-			case OpGetWisdom:
-				value = entity.Stats.Wisdom
-			case OpGetAttack:
-				value = entity.Stats.Attack
-			}
-			if err := vm.push(value); err != nil {
-				return nil, instructionError(steps, err)
-			}
-
-		case OpAdd, OpSub:
-			right, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			left, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			var result int64
-			if opcode == OpAdd {
-				result = int64(left) + int64(right)
-			} else {
-				result = int64(left) - int64(right)
-			}
-			if result < math.MinInt32 || result > math.MaxInt32 {
-				return nil, fmt.Errorf("instruction %d arithmetic overflow", steps-1)
-			}
-			if err := vm.push(int32(result)); err != nil {
-				return nil, instructionError(steps, err)
-			}
-
-		case OpSetHealth, OpSetWisdom, OpSetAttack, OpHeal:
-			value, id, err := vm.popValueAndEntity()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			switch opcode {
-			case OpSetHealth:
-				commands = append(commands, engine.SetHealth(id, value))
-			case OpSetWisdom:
-				commands = append(commands, engine.SetWisdom(id, value))
-			case OpSetAttack:
-				commands = append(commands, engine.SetAttack(id, value))
-			case OpHeal:
-				commands = append(commands, engine.Heal(id, value))
-			}
-
-		case OpMove:
-			dy, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			dx, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			rawID, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			commands = append(commands, engine.Move(engine.EntityID(rawID), dx, dy))
-
-		case OpDamage:
-			amount, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			rawTarget, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			rawSource, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			commands = append(commands, engine.Damage(
-				engine.EntityID(rawSource), engine.EntityID(rawTarget), amount,
-			))
-
-		case OpPlaySound:
-			soundID, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			commands = append(commands, engine.PlaySound(soundID))
-
-		case OpSpawnParticles:
-			particleID, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			rawEntity, err := vm.pop()
-			if err != nil {
-				return nil, instructionError(steps, err)
-			}
-			commands = append(commands, engine.SpawnParticles(engine.EntityID(rawEntity), particleID))
-
-		case OpHalt:
-			if vm.stackSize != 0 {
-				return nil, fmt.Errorf("halt leaves %d value(s) on the stack", vm.stackSize)
-			}
+		if err != nil {
+			return nil, err
+		}
+		if halt {
 			return commands, nil
-
-		default:
-			return nil, fmt.Errorf("instruction %d has unknown opcode %d", steps-1, opcode)
 		}
 	}
 	return nil, fmt.Errorf("program ended without halt")
+}
+
+func (vm *VM) executeInstruction(opcode Opcode, ip *int, step int, code []byte, snapshot engine.Snapshot, event *engine.Event, commands *[]engine.Command) (bool, *int32, error) {
+	instructionErr := func(err error) (bool, *int32, error) {
+		return false, nil, fmt.Errorf("instruction %d: %w", step, err)
+	}
+	switch opcode {
+	case OpPushInt, OpPushEntity:
+		if *ip+4 > len(code) {
+			return false, nil, fmt.Errorf("instruction %d has a truncated int32 operand", step)
+		}
+		value := int32(binary.LittleEndian.Uint32(code[*ip : *ip+4]))
+		*ip += 4
+		operand := int32Pointer(value)
+		if opcode == OpPushEntity && value <= 0 {
+			return false, operand, fmt.Errorf("instruction %d has invalid entity ID %d", step, value)
+		}
+		if err := vm.push(value); err != nil {
+			_, _, wrapped := instructionErr(err)
+			return false, operand, wrapped
+		}
+		return false, operand, nil
+
+	case OpEventSource, OpEventTarget, OpEventAmount:
+		if event == nil {
+			return false, nil, fmt.Errorf("instruction %d requires an event context", step)
+		}
+		value := event.Amount
+		switch opcode {
+		case OpEventSource:
+			value = int32(event.Source)
+		case OpEventTarget:
+			value = int32(event.Target)
+		}
+		if err := vm.push(value); err != nil {
+			return instructionErr(err)
+		}
+
+	case OpGetHealth, OpGetWisdom, OpGetAttack:
+		rawID, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		entity, ok := snapshot.Entity(engine.EntityID(rawID))
+		if !ok {
+			return false, nil, fmt.Errorf("instruction %d references missing entity %d", step, rawID)
+		}
+		value := entity.Stats.Health
+		switch opcode {
+		case OpGetWisdom:
+			value = entity.Stats.Wisdom
+		case OpGetAttack:
+			value = entity.Stats.Attack
+		}
+		if err := vm.push(value); err != nil {
+			return instructionErr(err)
+		}
+
+	case OpAdd, OpSub:
+		right, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		left, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		result := int64(left) + int64(right)
+		if opcode == OpSub {
+			result = int64(left) - int64(right)
+		}
+		if result < math.MinInt32 || result > math.MaxInt32 {
+			return false, nil, fmt.Errorf("instruction %d arithmetic overflow", step)
+		}
+		if err := vm.push(int32(result)); err != nil {
+			return instructionErr(err)
+		}
+
+	case OpSetHealth, OpSetWisdom, OpSetAttack, OpHeal:
+		value, id, err := vm.popValueAndEntity()
+		if err != nil {
+			return instructionErr(err)
+		}
+		switch opcode {
+		case OpSetHealth:
+			*commands = append(*commands, engine.SetHealth(id, value))
+		case OpSetWisdom:
+			*commands = append(*commands, engine.SetWisdom(id, value))
+		case OpSetAttack:
+			*commands = append(*commands, engine.SetAttack(id, value))
+		case OpHeal:
+			*commands = append(*commands, engine.Heal(id, value))
+		}
+
+	case OpMove:
+		dy, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		dx, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		rawID, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		*commands = append(*commands, engine.Move(engine.EntityID(rawID), dx, dy))
+
+	case OpDamage:
+		amount, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		rawTarget, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		rawSource, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		*commands = append(*commands, engine.Damage(engine.EntityID(rawSource), engine.EntityID(rawTarget), amount))
+
+	case OpPlaySound:
+		soundID, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		*commands = append(*commands, engine.PlaySound(soundID))
+
+	case OpSpawnParticles:
+		particleID, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		rawEntity, err := vm.pop()
+		if err != nil {
+			return instructionErr(err)
+		}
+		*commands = append(*commands, engine.SpawnParticles(engine.EntityID(rawEntity), particleID))
+
+	case OpHalt:
+		if vm.stackSize != 0 {
+			return false, nil, fmt.Errorf("halt leaves %d value(s) on the stack", vm.stackSize)
+		}
+		return true, nil, nil
+
+	default:
+		return false, nil, fmt.Errorf("instruction %d has unknown opcode %d", step, opcode)
+	}
+	return false, nil, nil
+}
+
+func (vm *VM) stackValues() []int32 {
+	return append([]int32(nil), vm.stack[:vm.stackSize]...)
 }
 
 func (vm *VM) push(value int32) error {
@@ -225,8 +265,4 @@ func (vm *VM) popValueAndEntity() (int32, engine.EntityID, error) {
 		return 0, 0, err
 	}
 	return value, engine.EntityID(rawID), nil
-}
-
-func instructionError(step int, err error) error {
-	return fmt.Errorf("instruction %d: %w", step-1, err)
 }

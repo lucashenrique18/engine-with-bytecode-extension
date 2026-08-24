@@ -11,6 +11,14 @@ import (
 
 type damageOnceSystem struct{ done bool }
 
+type executionRecorder struct {
+	traces []ExecutionTrace
+}
+
+func (recorder *executionRecorder) ObserveExecution(trace ExecutionTrace) {
+	recorder.traces = append(recorder.traces, trace)
+}
+
 func (system *damageOnceSystem) Update(ctx *engine.Context, _ uint64) error {
 	if system.done {
 		return nil
@@ -84,7 +92,8 @@ func TestRuntimeDisablesOnlyFailingScript(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	logger := log.New(&logs, "", 0)
-	runtime := NewRuntime([]*Program{bad, good}, logger)
+	recorder := &executionRecorder{}
+	runtime := NewRuntime([]*Program{bad, good}, logger, recorder)
 	gameEngine, err := engine.New(world, engine.Config{Logger: logger})
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +110,15 @@ func TestRuntimeDisablesOnlyFailingScript(t *testing.T) {
 	}
 	if !bytes.Contains(logs.Bytes(), []byte("program \"bad\" disabled")) {
 		t.Fatalf("missing failure log: %s", logs.String())
+	}
+	if len(recorder.traces) != 2 {
+		t.Fatalf("got %d execution traces, want 2", len(recorder.traces))
+	}
+	if recorder.traces[0].Applied || !recorder.traces[0].Disabled || recorder.traces[0].Error == "" {
+		t.Fatalf("unexpected failed execution trace: %+v", recorder.traces[0])
+	}
+	if !recorder.traces[1].Success || !recorder.traces[1].Applied || recorder.traces[1].Disabled {
+		t.Fatalf("unexpected successful execution trace: %+v", recorder.traces[1])
 	}
 }
 

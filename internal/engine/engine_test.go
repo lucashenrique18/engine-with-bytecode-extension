@@ -4,9 +4,18 @@ import (
 	"context"
 	"io"
 	"log"
+	"reflect"
 	"testing"
 	"time"
 )
+
+type observationRecorder struct {
+	observations []Observation
+}
+
+func (recorder *observationRecorder) Observe(observation Observation) {
+	recorder.observations = append(recorder.observations, observation)
+}
 
 type eventRecorder struct {
 	events []Event
@@ -41,6 +50,62 @@ func TestEventsAreDeferredUntilNextTick(t *testing.T) {
 	if len(recorder.events) != 1 || recorder.events[0].Kind != EventAttack {
 		t.Fatalf("unexpected deferred events: %+v", recorder.events)
 	}
+}
+
+func TestObserverReportsOrderedDetachedDiagnostics(t *testing.T) {
+	world := testWorld(t)
+	recorder := &observationRecorder{}
+	gameEngine, err := New(world, Config{
+		Observer: recorder, Logger: log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gameEngine.AddExtension(&eventRecorder{})
+
+	gameEngine.Start()
+	wantStart := []ObservationKind{
+		ObservationPhaseChanged,
+		ObservationBatchCommitted,
+		ObservationPhaseChanged,
+		ObservationRenderCompleted,
+	}
+	if got := observationKinds(recorder.observations); !reflect.DeepEqual(got, wantStart) {
+		t.Fatalf("start observations = %v, want %v", got, wantStart)
+	}
+	batch := recorder.observations[1]
+	if batch.Phase != PhaseStartup || len(batch.Commands) != 1 || len(batch.Events) != 1 {
+		t.Fatalf("unexpected startup batch: %+v", batch)
+	}
+	batch.Commands[0].Value = 999
+	batch.Events[0].Amount = 999
+
+	recorder.observations = nil
+	if err := gameEngine.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	wantTick := []ObservationKind{
+		ObservationPhaseChanged,
+		ObservationEventDispatched,
+		ObservationPhaseChanged,
+		ObservationPhaseChanged,
+		ObservationPhaseChanged,
+		ObservationRenderCompleted,
+	}
+	if got := observationKinds(recorder.observations); !reflect.DeepEqual(got, wantTick) {
+		t.Fatalf("tick observations = %v, want %v", got, wantTick)
+	}
+	if dispatched := recorder.observations[1]; dispatched.Tick != 1 || dispatched.Phase != PhasePreviousEvents || dispatched.Event.Amount != 5 {
+		t.Fatalf("unexpected dispatched event: %+v", dispatched)
+	}
+}
+
+func observationKinds(observations []Observation) []ObservationKind {
+	kinds := make([]ObservationKind, len(observations))
+	for index, observation := range observations {
+		kinds[index] = observation.Kind
+	}
+	return kinds
 }
 
 type blockedClock struct{ ticker *blockedTicker }
@@ -80,8 +145,9 @@ func TestRunStopsWhenSimulationCompletes(t *testing.T) {
 	world := testWorld(t)
 	ticker := &blockedTicker{channel: make(chan time.Time, 1)}
 	ticker.channel <- time.Now()
+	recorder := &observationRecorder{}
 	gameEngine, err := New(world, Config{
-		Clock: blockedClock{ticker: ticker}, Logger: log.New(io.Discard, "", 0),
+		Clock: blockedClock{ticker: ticker}, Observer: recorder, Logger: log.New(io.Discard, "", 0),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -93,5 +159,14 @@ func TestRunStopsWhenSimulationCompletes(t *testing.T) {
 	}
 	if !gameEngine.Stopped() || gameEngine.TickNumber() != 1 {
 		t.Fatalf("got stopped=%v tick=%d, want stopped at tick 1", gameEngine.Stopped(), gameEngine.TickNumber())
+	}
+	stopped := false
+	for _, observation := range recorder.observations {
+		if observation.Kind == ObservationEngineStopped && observation.Phase == PhaseSimulation {
+			stopped = true
+		}
+	}
+	if !stopped {
+		t.Fatal("observer did not receive engine completion")
 	}
 }

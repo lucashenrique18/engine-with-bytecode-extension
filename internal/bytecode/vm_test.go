@@ -59,6 +59,54 @@ func TestVMReadsEventData(t *testing.T) {
 	}
 }
 
+func TestVMTraceAndDisassemblyExposeStackTransitions(t *testing.T) {
+	world := bytecodeTestWorld(t)
+	program, err := NewProgram("trace", StartTrigger(),
+		PushInt(50), PushInt(50), Add(), PlaySound(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := program.Disassemble()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded) != 5 || decoded[2].Opcode != "add" || decoded[2].Offset != 10 || decoded[4].Opcode != "halt" {
+		t.Fatalf("unexpected disassembly: %+v", decoded)
+	}
+
+	commands, trace, err := NewVM().ExecuteTraced(program, world.Snapshot(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !trace.Success || len(trace.Steps) != 5 || len(commands) != 1 {
+		t.Fatalf("unexpected trace summary: %+v", trace)
+	}
+	add := trace.Steps[2]
+	if got := add.StackBefore; len(got) != 2 || got[0] != 50 || got[1] != 50 {
+		t.Fatalf("add stack before = %v", got)
+	}
+	if got := add.StackAfter; len(got) != 1 || got[0] != 100 {
+		t.Fatalf("add stack after = %v", got)
+	}
+	play := trace.Steps[3]
+	if len(play.StackAfter) != 0 || len(play.EmittedCommands) != 1 || play.EmittedCommands[0].Kind != engine.CommandPlaySound {
+		t.Fatalf("unexpected play_sound trace: %+v", play)
+	}
+}
+
+func TestVMTracePreservesFailureState(t *testing.T) {
+	world := bytecodeTestWorld(t)
+	program := &Program{Name: "underflow", Trigger: StartTrigger(), code: []byte{byte(OpAdd), byte(OpHalt)}}
+	commands, trace, err := NewVM().ExecuteTraced(program, world.Snapshot(), nil)
+	if err == nil || commands != nil {
+		t.Fatalf("got commands=%v err=%v, want failure", commands, err)
+	}
+	if trace.Success || len(trace.Steps) != 1 || trace.Steps[0].Opcode != "add" || !strings.Contains(trace.Steps[0].Error, "underflow") {
+		t.Fatalf("unexpected failure trace: %+v", trace)
+	}
+}
+
 func TestVMRejectsMalformedBytecode(t *testing.T) {
 	world := bytecodeTestWorld(t)
 	tests := map[string][]byte{

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bytecode Engine Observatory</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">Deterministic runtime</p>
+      <h1>Bytecode Engine <span>Observatory</span></h1>
+    </div>
+    <div class="metrics">
+      <div><small>Connection</small><strong id="connection" class="status waiting">connecting</strong></div>
+      <div><small>Tick</small><strong id="tick">0</strong></div>
+      <div><small>Survivors</small><strong id="survivors">—</strong></div>
+      <div id="sound-indicator" class="sound"><small>Sound bus</small><strong>quiet</strong></div>
+    </div>
+  </header>
+
+  <main>
+    <section class="card battlefield-card">
+      <div class="section-heading">
+        <div><p class="eyebrow">World snapshot</p><h2>Battlefield</h2></div>
+        <span id="dimensions" class="pill">— × —</span>
+      </div>
+      <div id="board" class="board" aria-label="Game world grid">
+        <div id="effects-layer" class="effects-layer"></div>
+        <div class="empty-state">Waiting for tick zero…</div>
+      </div>
+      <div id="legend" class="legend"></div>
+    </section>
+
+    <section class="side-column">
+      <article class="card pipeline-card">
+        <div class="section-heading"><div><p class="eyebrow">Update loop</p><h2>Tick phases</h2></div><span id="run-status" class="pill running">running</span></div>
+        <div id="phases" class="phases">
+          <div data-phase="previous_events"><b>1</b><span>Previous events</span></div>
+          <div data-phase="interval_scripts"><b>2</b><span>Interval scripts</span></div>
+          <div data-phase="simulation"><b>3</b><span>Simulation</span></div>
+          <div data-phase="render"><b>4</b><span>Render</span></div>
+        </div>
+      </article>
+
+      <article class="card activity-card">
+        <div class="section-heading"><div><p class="eyebrow">Structured diagnostics</p><h2>Activity</h2></div><span class="live-dot">live</span></div>
+        <div id="activity" class="activity"><p class="muted">No engine activity yet.</p></div>
+      </article>
+    </section>
+
+    <section class="card entities-card">
+      <div class="section-heading"><div><p class="eyebrow">Read-only state</p><h2>Entities</h2></div></div>
+      <div id="entities" class="entity-list"></div>
+    </section>
+
+    <section class="card programs-card">
+      <div class="section-heading"><div><p class="eyebrow">Loaded at startup</p><h2>Programs</h2></div><span id="program-count" class="pill">0 loaded</span></div>
+      <div id="issues" class="issues"></div>
+      <div id="programs" class="program-list"><p class="muted">Waiting for program catalog…</p></div>
+    </section>
+
+    <section class="card trace-card">
+      <div class="section-heading"><div><p class="eyebrow">Operand stack</p><h2>VM execution trace</h2></div><span class="pill">top → right</span></div>
+      <div id="traces" class="traces"><p class="muted">Program executions will appear here.</p></div>
+    </section>
+  </main>
+
+  <footer>Snapshots are detached. Scripts emit commands; the engine validates and commits them atomically.</footer>
+  <script src="/app.js" defer></script>
+</body>
+</html>

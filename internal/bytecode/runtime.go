@@ -14,12 +14,13 @@ type loadedProgram struct {
 
 // Runtime schedules programs and isolates failures to the offending script.
 type Runtime struct {
-	programs []*loadedProgram
-	vm       *VM
-	logger   *log.Logger
+	programs  []*loadedProgram
+	vm        *VM
+	logger    *log.Logger
+	observers []RuntimeObserver
 }
 
-func NewRuntime(programs []*Program, logger *log.Logger) *Runtime {
+func NewRuntime(programs []*Program, logger *log.Logger, observers ...RuntimeObserver) *Runtime {
 	if logger == nil {
 		logger = log.Default()
 	}
@@ -29,7 +30,13 @@ func NewRuntime(programs []*Program, logger *log.Logger) *Runtime {
 			loaded = append(loaded, &loadedProgram{program: program})
 		}
 	}
-	return &Runtime{programs: loaded, vm: NewVM(), logger: logger}
+	filteredObservers := make([]RuntimeObserver, 0, len(observers))
+	for _, observer := range observers {
+		if observer != nil {
+			filteredObservers = append(filteredObservers, observer)
+		}
+	}
+	return &Runtime{programs: loaded, vm: NewVM(), logger: logger, observers: filteredObservers}
 }
 
 func (runtime *Runtime) OnStart(ctx *engine.Context) {
@@ -63,16 +70,24 @@ func (runtime *Runtime) execute(ctx *engine.Context, script *loadedProgram, even
 	if script.disabled {
 		return
 	}
-	commands, err := runtime.vm.Execute(script.program, ctx.Snapshot(), event)
+	commands, trace, err := runtime.vm.ExecuteTraced(script.program, ctx.Snapshot(), event)
+	trace.Cause = trigger
 	if err == nil {
 		err = ctx.Apply(commands)
+		trace.Applied = err == nil
 	}
 	if err != nil {
 		script.disabled = true
+		trace.Success = false
+		trace.Disabled = true
+		trace.Error = err.Error()
 		runtime.logger.Printf(
 			"[Bytecode] program %q disabled after failure on %s: %v",
 			script.program.Name, trigger, err,
 		)
+	}
+	for _, observer := range runtime.observers {
+		observer.ObserveExecution(cloneExecutionTrace(trace))
 	}
 }
 
