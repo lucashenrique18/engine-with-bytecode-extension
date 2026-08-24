@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.local/bytecode/program-v1.schema.json",
+  "title": "Bytecode Program v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "trigger", "instructions"],
+  "properties": {
+    "version": { "const": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "trigger": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": { "kind": { "const": "start" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "every_ticks"],
+          "properties": {
+            "kind": { "const": "interval" },
+            "every_ticks": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "event"],
+          "properties": {
+            "kind": { "const": "event" },
+            "event": { "enum": ["attack", "death"] }
+          }
+        }
+      ]
+    },
+    "instructions": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["op", "value"],
+            "properties": {
+              "op": { "const": "push_int" },
+              "value": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["op", "value"],
+            "properties": {
+              "op": { "const": "push_entity" },
+              "value": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["op"],
+            "properties": {
+              "op": {
+                "enum": [
+                  "event_source", "event_target", "event_amount",
+                  "get_health", "get_wisdom", "get_attack",
+                  "add", "sub",
+                  "set_health", "set_wisdom", "set_attack",
+                  "move", "damage", "play_sound", "spawn_particles", "halt"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

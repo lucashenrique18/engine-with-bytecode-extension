@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "heal-after-attack",
+  "trigger": {
+    "kind": "event",
+    "event": "attack"
+  },
+  "instructions": [
+    { "op": "event_target" },
+    { "op": "event_target" },
+    { "op": "get_health" },
+    { "op": "push_int", "value": 5 },
+    { "op": "add" },
+    { "op": "set_health" }
+  ]
+}

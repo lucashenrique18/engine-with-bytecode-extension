@@ -1,0 +1,129 @@
+# Extensible Bytecode Engine
+
+This educational Go project is based on the book *Game Programming Patterns*,
+by Robert Nystrom. It separates a deterministic game loop from a bytecode VM.
+Scripts do not receive pointers to the world: they produce commands, and the
+engine validates and applies each execution as a transaction.
+
+## Running the project
+
+Go 1.26 or later is required.
+
+```sh
+go run ./cmd/game
+```
+
+The engine uses 500 ms ticks and runs until it receives `Ctrl+C`. The parameters
+can be changed:
+
+```sh
+go run ./cmd/game -tick 1s -scripts ./scripts
+```
+
+Scripts are read only at startup. An invalid file is reported and ignored; a
+runtime failure disables only the affected program.
+
+## Game model
+
+The world has 12×12 cells and contains a wizard, goblin, hobbit, dwarf, elf, and
+human. Everyone fights everyone else. On each tick, living entities act in ID
+order: they attack an adjacent target or move one cell toward the nearest living
+target.
+
+The tick order is:
+
+1. events from the previous tick;
+2. interval scripts;
+3. movement and combat;
+4. storage of new events for the next tick;
+5. state output.
+
+## Frontend format
+
+The public contract is defined in `schema/program-v1.schema.json`. The frontend
+generates one JSON document per program:
+
+```json
+{
+  "version": 1,
+  "name": "heal-after-attack",
+  "trigger": { "kind": "event", "event": "attack" },
+  "instructions": [
+    { "op": "event_target" },
+    { "op": "event_target" },
+    { "op": "get_health" },
+    { "op": "push_int", "value": 5 },
+    { "op": "add" },
+    { "op": "set_health" }
+  ]
+}
+```
+
+Accepted triggers:
+
+- `{"kind":"start"}`;
+- `{"kind":"interval","every_ticks":5}`;
+- `{"kind":"event","event":"attack"}`;
+- `{"kind":"event","event":"death"}`.
+
+`halt` is optional and is appended by the compiler. Event data can only be used
+in programs with an `event` trigger.
+
+## Stack and instructions
+
+IDs and values are `int32`. In the table, the values on the right represent the
+top of the stack.
+
+| Instruction | Before → after |
+|---|---|
+| `push_int value` | `[] → [value]` |
+| `push_entity value` | `[] → [entity]` |
+| `event_source` | `[] → [source]` |
+| `event_target` | `[] → [target]` |
+| `event_amount` | `[] → [amount]` |
+| `get_health` | `[entity] → [health]` |
+| `get_wisdom` | `[entity] → [wisdom]` |
+| `get_attack` | `[entity] → [attack]` |
+| `add` / `sub` | `[left, right] → [result]` |
+| `set_health` | `[entity, value] → []` |
+| `set_wisdom` | `[entity, value] → []` |
+| `set_attack` | `[entity, value] → []` |
+| `move` | `[entity, dx, dy] → []` |
+| `damage` | `[source, target, amount] → []` |
+| `play_sound` | `[sound_id] → []` |
+| `spawn_particles` | `[entity, particle_id] → []` |
+
+The `attack` and `death` events expose `source`, `target`, and `amount`. An event
+produced during a tick only triggers scripts on the following tick, preventing
+recursion within the same update.
+
+## Go assembler
+
+Embedded Go code uses the same typed-instruction compiler:
+
+```go
+spell, err := bytecode.NewProgram(
+    "heal-gandalf",
+    bytecode.StartTrigger(),
+    bytecode.PushInt(1),
+    bytecode.PlaySound(),
+    bytecode.PushEntity(1),
+    bytecode.PushInt(50),
+    bytecode.PushInt(50),
+    bytecode.Add(),
+    bytecode.SetHealth(),
+)
+```
+
+## Extensibility
+
+To add an operation:
+
+1. reserve an opcode in `internal/bytecode/opcode.go` and declare its stack effect;
+2. map the JSON name in `compiler.go`;
+3. have the VM emit a new typed command;
+4. validate and apply the command atomically in `internal/engine/command.go`;
+5. update the JSON Schema and cover the compiler, VM, and command with tests.
+
+This sequence keeps the VM decoupled from the world's mutable memory. The VM
+only reads a snapshot, while the engine remains the authority over all changes.

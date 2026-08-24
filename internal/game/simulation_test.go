@@ -1,0 +1,82 @@
+package game
+
+import (
+	"io"
+	"log"
+	"testing"
+
+	"bytecode-example/internal/engine"
+)
+
+func TestNearestTargetUsesLowestIDAsTieBreaker(t *testing.T) {
+	world, err := engine.NewWorld(5, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entities := []engine.Entity{
+		newEntity(3, "actor", Human, 2, 2, 20, 20, 5),
+		newEntity(2, "lower", Elf, 0, 2, 20, 20, 5),
+		newEntity(4, "higher", Goblin, 4, 2, 20, 20, 5),
+	}
+	for _, entity := range entities {
+		if err := world.AddEntity(entity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	actor, _ := world.Snapshot().Entity(3)
+	target, ok := nearestTarget(world.Snapshot(), actor)
+	if !ok || target.ID != 2 {
+		t.Fatalf("got target %+v, want ID 2", target)
+	}
+}
+
+func TestSimulationAttacksAdjacentEntity(t *testing.T) {
+	world, err := engine.NewWorld(5, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entity := range []engine.Entity{
+		newEntity(1, "attacker", Human, 0, 0, 30, 20, 7),
+		newEntity(2, "target", Goblin, 1, 0, 30, 20, 4),
+	} {
+		if err := world.AddEntity(entity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gameEngine, err := engine.New(world, engine.Config{Logger: log.New(io.Discard, "", 0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gameEngine.AddSystem(NewSimulation())
+	if err := gameEngine.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	one, _ := gameEngine.Snapshot().Entity(1)
+	two, _ := gameEngine.Snapshot().Entity(2)
+	if one.Stats.Health != 26 || two.Stats.Health != 23 {
+		t.Fatalf("unexpected health after ordered attacks: one=%d two=%d", one.Stats.Health, two.Stats.Health)
+	}
+}
+
+func TestNextMoveFallsBackToYAxisWhenXIsOccupied(t *testing.T) {
+	world, err := engine.NewWorld(5, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entity := range []engine.Entity{
+		newEntity(1, "actor", Human, 0, 0, 20, 20, 5),
+		newEntity(2, "target", Goblin, 2, 2, 20, 20, 5),
+		newEntity(3, "blocker", Elf, 1, 0, 20, 20, 5),
+	} {
+		if err := world.AddEntity(entity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot := world.Snapshot()
+	actor, _ := snapshot.Entity(1)
+	target, _ := snapshot.Entity(2)
+	delta, ok := nextMove(snapshot, actor, target)
+	if !ok || delta != (engine.Vec2{Y: 1}) {
+		t.Fatalf("got delta %+v, ok=%v", delta, ok)
+	}
+}
