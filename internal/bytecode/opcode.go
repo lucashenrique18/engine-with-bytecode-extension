@@ -37,6 +37,7 @@ const (
 	OpSpawnParticles
 	OpHalt
 	OpHeal
+	OpSelf
 )
 
 // TriggerKind identifies when a program should run.
@@ -79,6 +80,7 @@ func PushEntity(id engine.EntityID) Instruction {
 func EventSource() Instruction    { return simpleInstruction(OpEventSource) }
 func EventTarget() Instruction    { return simpleInstruction(OpEventTarget) }
 func EventAmount() Instruction    { return simpleInstruction(OpEventAmount) }
+func Self() Instruction           { return simpleInstruction(OpSelf) }
 func GetHealth() Instruction      { return simpleInstruction(OpGetHealth) }
 func GetWisdom() Instruction      { return simpleInstruction(OpGetWisdom) }
 func GetAttack() Instruction      { return simpleInstruction(OpGetAttack) }
@@ -215,7 +217,7 @@ func opcodeHasOperand(opcode Opcode) (bool, bool) {
 	case OpEventSource, OpEventTarget, OpEventAmount,
 		OpGetHealth, OpGetWisdom, OpGetAttack, OpAdd, OpSub,
 		OpSetHealth, OpSetWisdom, OpSetAttack, OpMove, OpDamage,
-		OpPlaySound, OpSpawnParticles, OpHalt, OpHeal:
+		OpPlaySound, OpSpawnParticles, OpHalt, OpHeal, OpSelf:
 		return false, true
 	default:
 		return false, false
@@ -224,7 +226,7 @@ func opcodeHasOperand(opcode Opcode) (bool, bool) {
 
 func stackEffect(opcode Opcode) (pops, pushes int) {
 	switch opcode {
-	case OpPushInt, OpPushEntity, OpEventSource, OpEventTarget, OpEventAmount:
+	case OpPushInt, OpPushEntity, OpEventSource, OpEventTarget, OpEventAmount, OpSelf:
 		return 0, 1
 	case OpGetHealth, OpGetWisdom, OpGetAttack:
 		return 1, 1

@@ -21,6 +21,34 @@
   </header>
 
   <main>
+    <section class="card setup-card entity-configuration" aria-labelledby="entity-configuration-title">
+      <div class="configuration-heading">
+        <div><p class="eyebrow">Editable while idle</p><h2 id="entity-configuration-title">Fighters before start</h2><small>Build a roster of 2–32 entities and assign loaded bytecode programs to each one.</small></div>
+        <span class="pill">12 × 12 grid</span>
+      </div>
+      <div class="entity-manager">
+        <form id="entity-editor" class="entity-editor">
+          <div class="component-heading"><div><p class="eyebrow">Entity fields</p><h3 id="entity-editor-title">Edit entity</h3></div><span id="editor-entity-id" class="pill">#—</span></div>
+          <div class="entity-fields">
+            <label class="wide-field"><span>Name</span><input data-field="name" type="text" maxlength="40" required></label>
+            <label><span>Kind</span><select data-field="kind"><option>wizard</option><option>goblin</option><option>hobbit</option><option>dwarf</option><option>elf</option><option>human</option></select></label>
+            <label><span>X</span><input data-field="x" type="number" min="0" max="11" step="1" required></label>
+            <label><span>Y</span><input data-field="y" type="number" min="0" max="11" step="1" required></label>
+            <label><span>HP</span><input data-field="health" type="number" min="1" max="100000" step="1" required></label>
+            <label><span>WIS</span><input data-field="wisdom" type="number" min="0" max="100" step="1" required></label>
+            <label><span>ATK</span><input data-field="attack" type="number" min="0" max="100000" step="1" required></label>
+          </div>
+          <fieldset class="script-picker"><legend>Scripts on this entity</legend><div id="entity-script-options"><span class="muted">Waiting for programs…</span></div></fieldset>
+          <p id="entity-editor-error" class="control-error" role="alert"></p>
+          <div class="editor-actions"><button id="cancel-entity-edit" class="secondary-button" type="button">Cancel</button><button type="submit">Save entity</button></div>
+        </form>
+        <section class="entity-roster" aria-labelledby="entity-list-title">
+          <div class="component-heading"><div><p class="eyebrow">Entity list</p><h3 id="entity-list-title">Roster <span id="entity-count">0 / 32</span></h3></div><button id="add-entity" type="button">+ Add entity</button></div>
+          <div id="entity-configuration" class="entity-configuration-list"><p class="muted">Waiting for entity defaults…</p></div>
+        </section>
+      </div>
+    </section>
+
     <section class="card battlefield-card">
       <div class="section-heading">
         <div><p class="eyebrow">World snapshot</p><h2>Battlefield</h2></div>
@@ -76,7 +104,7 @@
     </section>
 
     <section class="card entities-card">
-      <div class="section-heading"><div><p class="eyebrow">Read-only state</p><h2>Entities</h2></div></div>
+      <div class="section-heading"><div><p class="eyebrow">Authoritative state</p><h2>Entities</h2></div></div>
       <div id="entities" class="entity-list"></div>
     </section>
 

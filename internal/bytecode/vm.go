@@ -19,23 +19,29 @@ func NewVM() *VM { return &VM{} }
 
 // Execute interprets one program against a detached world snapshot.
 func (vm *VM) Execute(program *Program, snapshot engine.Snapshot, event *engine.Event) ([]engine.Command, error) {
-	commands, _, err := vm.ExecuteTraced(program, snapshot, event)
+	commands, _, err := vm.ExecuteTracedForEntity(program, snapshot, 0, event)
 	return commands, err
 }
 
 // ExecuteTraced interprets a program once and returns a detached instruction
 // trace alongside the usual command batch.
 func (vm *VM) ExecuteTraced(program *Program, snapshot engine.Snapshot, event *engine.Event) ([]engine.Command, ExecutionTrace, error) {
+	return vm.ExecuteTracedForEntity(program, snapshot, 0, event)
+}
+
+// ExecuteTracedForEntity interprets a program with an owning entity available
+// to the self opcode.
+func (vm *VM) ExecuteTracedForEntity(program *Program, snapshot engine.Snapshot, owner engine.EntityID, event *engine.Event) ([]engine.Command, ExecutionTrace, error) {
 	if program == nil {
 		err := fmt.Errorf("program is required")
 		return nil, ExecutionTrace{Error: err.Error()}, err
 	}
-	trace := ExecutionTrace{Program: program.Name, Trigger: program.Trigger}
+	trace := ExecutionTrace{Program: program.Name, EntityID: owner, Trigger: program.Trigger}
 	if event != nil {
 		eventCopy := *event
 		trace.Event = &eventCopy
 	}
-	commands, err := vm.executeCode(program.code, snapshot, event, &trace)
+	commands, err := vm.executeCode(program.code, snapshot, owner, event, &trace)
 	trace.Commands = append([]engine.Command(nil), trace.Commands...)
 	if err != nil {
 		trace.Error = err.Error()
@@ -45,7 +51,7 @@ func (vm *VM) ExecuteTraced(program *Program, snapshot engine.Snapshot, event *e
 	return commands, trace, nil
 }
 
-func (vm *VM) executeCode(code []byte, snapshot engine.Snapshot, event *engine.Event, trace *ExecutionTrace) ([]engine.Command, error) {
+func (vm *VM) executeCode(code []byte, snapshot engine.Snapshot, owner engine.EntityID, event *engine.Event, trace *ExecutionTrace) ([]engine.Command, error) {
 	vm.stackSize = 0
 	commands := make([]engine.Command, 0)
 	ip := 0
@@ -62,7 +68,7 @@ func (vm *VM) executeCode(code []byte, snapshot engine.Snapshot, event *engine.E
 			Index: steps, Offset: offset, Opcode: opcode.String(), StackBefore: vm.stackValues(),
 		}
 		commandStart := len(commands)
-		halt, operand, err := vm.executeInstruction(opcode, &ip, steps, code, snapshot, event, &commands)
+		halt, operand, err := vm.executeInstruction(opcode, &ip, steps, code, snapshot, owner, event, &commands)
 		step.Operand = operand
 		step.StackAfter = vm.stackValues()
 		step.EmittedCommands = append([]engine.Command(nil), commands[commandStart:]...)
@@ -82,7 +88,7 @@ func (vm *VM) executeCode(code []byte, snapshot engine.Snapshot, event *engine.E
 	return nil, fmt.Errorf("program ended without halt")
 }
 
-func (vm *VM) executeInstruction(opcode Opcode, ip *int, step int, code []byte, snapshot engine.Snapshot, event *engine.Event, commands *[]engine.Command) (bool, *int32, error) {
+func (vm *VM) executeInstruction(opcode Opcode, ip *int, step int, code []byte, snapshot engine.Snapshot, owner engine.EntityID, event *engine.Event, commands *[]engine.Command) (bool, *int32, error) {
 	instructionErr := func(err error) (bool, *int32, error) {
 		return false, nil, fmt.Errorf("instruction %d: %w", step, err)
 	}
@@ -102,6 +108,17 @@ func (vm *VM) executeInstruction(opcode Opcode, ip *int, step int, code []byte, 
 			return false, operand, wrapped
 		}
 		return false, operand, nil
+
+	case OpSelf:
+		if owner <= 0 {
+			return false, nil, fmt.Errorf("instruction %d requires an entity context", step)
+		}
+		if _, ok := snapshot.Entity(owner); !ok {
+			return false, nil, fmt.Errorf("instruction %d references missing owner entity %d", step, owner)
+		}
+		if err := vm.push(int32(owner)); err != nil {
+			return instructionErr(err)
+		}
 
 	case OpEventSource, OpEventTarget, OpEventAmount:
 		if event == nil {

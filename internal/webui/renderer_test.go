@@ -34,7 +34,8 @@ func TestRendererAssemblesStartupFrameAndVMTrace(t *testing.T) {
 	}
 	if err := world.AddEntity(engine.Entity{
 		ID: 1, Name: "wizard", Kind: "wizard", Pos: engine.Vec2{},
-		Stats: engine.Stats{Health: 45, MaxHealth: 120, Wisdom: 80, Attack: 10},
+		Stats:   engine.Stats{Health: 45, MaxHealth: 120, Wisdom: 80, Attack: 10},
+		Scripts: []string{"startup"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +142,7 @@ func TestHTTPAssetsHealthAndSSEReplay(t *testing.T) {
 	for _, content := range []string{
 		`value="continuous"`, `value="step"`, `value="100"`, `value="250"`,
 		`value="500"`, `value="1000"`, `value="2000"`, `tick-speed-control`, `custom-tick-speed`,
+		`entity-configuration`, `entity-editor`, `Fighters before start`, `+ Add entity`,
 	} {
 		if !strings.Contains(root.Body.String(), content) {
 			t.Errorf("dashboard HTML missing %q", content)
@@ -148,7 +150,7 @@ func TestHTTPAssetsHealthAndSSEReplay(t *testing.T) {
 	}
 	app := httptest.NewRecorder()
 	handler.ServeHTTP(app, httptest.NewRequest(http.MethodGet, "/app.js", nil))
-	for _, content := range []string{`command = {action: 'reset'}`, `mode === 'continuous'`, `source.addEventListener('reset'`} {
+	for _, content := range []string{`command = {action: 'reset'}`, `mode === 'continuous'`, `source.addEventListener('reset'`, `readEntityConfiguration()`, `commitEntityEditor()`, `scripts:`} {
 		if !strings.Contains(app.Body.String(), content) {
 			t.Errorf("dashboard JavaScript missing %q", content)
 		}
@@ -181,11 +183,11 @@ func TestHTTPMatchCommandsValidateAndMapErrors(t *testing.T) {
 	}}
 	handler := renderer.Handler(stub)
 	request := httptest.NewRequest(http.MethodPost, "/api/match/commands", strings.NewReader(
-		`{"action":"start","mode":"continuous","tick_ms":250}`,
+		`{"action":"start","mode":"continuous","tick_ms":250,"entities":[{"id":1,"name":"bot","kind":"human","x":2,"y":3,"health":80,"wisdom":40,"attack":9,"scripts":["heal"]}]}`,
 	))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || stub.got.Action != engine.MatchStart || stub.got.TickMS != 250 {
+	if response.Code != http.StatusOK || stub.got.Action != engine.MatchStart || stub.got.TickMS != 250 || len(stub.got.Entities) != 1 || len(stub.got.Entities[0].Scripts) != 1 {
 		t.Fatalf("valid command: status=%d command=%+v body=%q", response.Code, stub.got, response.Body.String())
 	}
 	var state engine.MatchState
@@ -227,6 +229,23 @@ func TestHTTPMatchCommandsValidateAndMapErrors(t *testing.T) {
 	)))
 	if reset.Code != http.StatusOK || stub.got.Action != engine.MatchReset {
 		t.Fatalf("reset status=%d command=%+v body=%q", reset.Code, stub.got, reset.Body.String())
+	}
+}
+
+func TestCatalogIncludesEditableEntityDefaults(t *testing.T) {
+	defaults := []engine.EntitySetup{
+		{ID: 1, Name: "manual", Kind: "human", X: 2, Y: 3, Health: 80, Wisdom: 50, Attack: 12},
+		{ID: 2, Name: "bot", Kind: "goblin", X: 4, Y: 5, Health: 40, Wisdom: 10, Attack: 7, Scripts: []string{"heal"}},
+	}
+	renderer := New(nil, nil, defaults)
+	catalogJSON, _, _, clientID, _ := renderer.subscribe(0)
+	renderer.unsubscribe(clientID)
+	var catalog catalogDTO
+	if err := json.Unmarshal(catalogJSON, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Entities) != 2 || catalog.Entities[0].Name != "manual" || len(catalog.Entities[0].Scripts) != 0 || len(catalog.Entities[1].Scripts) != 1 {
+		t.Fatalf("catalog entities = %+v", catalog.Entities)
 	}
 }
 

@@ -14,7 +14,7 @@ func TestCompileJSONBuildsProgramAndAddsHalt(t *testing.T) {
 		"name": "spell",
 		"trigger": {"kind": "start"},
 		"instructions": [
-			{"op": "push_entity", "value": 1},
+			{"op": "self"},
 			{"op": "push_int", "value": 50},
 			{"op": "push_int", "value": 50},
 			{"op": "add"},

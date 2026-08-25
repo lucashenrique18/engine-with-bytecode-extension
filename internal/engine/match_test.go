@@ -150,6 +150,7 @@ func TestMatchControllerContinuousPauseAndResume(t *testing.T) {
 func TestMatchControllerValidatesStartAndSerializesConcurrentStarts(t *testing.T) {
 	invalid := []MatchCommand{
 		{Action: "unknown"},
+		{Action: MatchPause, Entities: []EntitySetup{{ID: 1}}},
 		{Action: MatchStart, Mode: "unknown", TickMS: 500},
 		{Action: MatchStart, Mode: MatchStep, TickMS: 500},
 		{Action: MatchStart, Mode: MatchContinuous},
@@ -191,6 +192,42 @@ func TestMatchControllerValidatesStartAndSerializesConcurrentStarts(t *testing.T
 	}
 }
 
+func TestMatchControllerBuildsConfiguredEngineBeforeStart(t *testing.T) {
+	var received []EntitySetup
+	factory := func(entities []EntitySetup) (*Engine, error) {
+		received = cloneEntitySetups(entities)
+		world := testWorld(t)
+		return New(world, Config{Logger: log.New(io.Discard, "", 0)})
+	}
+	controller, err := NewMatchController(factory, 500*time.Millisecond, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runErrors := make(chan error, 1)
+	go func() { runErrors <- controller.Run(ctx) }()
+	defer stopTestMatchController(t, cancel, runErrors)
+
+	configuration := []EntitySetup{
+		{ID: 1, Name: "manual", Kind: "human", X: 1, Y: 2, Health: 80, Wisdom: 30, Attack: 9},
+		{ID: 2, Name: "bot", Kind: "goblin", X: 3, Y: 4, Health: 40, Wisdom: 10, Attack: 6, Scripts: []string{"heal"}},
+	}
+	if _, err := controller.Command(context.Background(), MatchCommand{Action: MatchStart, Mode: MatchStep, Entities: configuration}); err != nil {
+		t.Fatal(err)
+	}
+	if len(received) != 2 || received[0].Name != "manual" || len(received[0].Scripts) != 0 || len(received[1].Scripts) != 1 || received[1].Scripts[0] != "heal" {
+		t.Fatalf("factory received %+v", received)
+	}
+	configuration[0].Name = "changed after command"
+	configuration[1].Scripts[0] = "changed"
+	if received[0].Name != "manual" {
+		t.Fatal("factory retained caller-owned configuration")
+	}
+	if received[1].Scripts[0] != "heal" {
+		t.Fatal("factory retained caller-owned script assignments")
+	}
+}
+
 func TestMatchControllerValidatesDefaultTickStep(t *testing.T) {
 	world := testWorld(t)
 	gameEngine, err := New(world, Config{Logger: log.New(io.Discard, "", 0)})
@@ -198,7 +235,7 @@ func TestMatchControllerValidatesDefaultTickStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, step := range []time.Duration{99 * time.Millisecond, 10*time.Second + time.Millisecond, 1500 * time.Microsecond} {
-		if _, err := NewMatchController(func() (*Engine, error) { return gameEngine, nil }, step, nil); err == nil {
+		if _, err := NewMatchController(func([]EntitySetup) (*Engine, error) { return gameEngine, nil }, step, nil); err == nil {
 			t.Errorf("default step %s was accepted", step)
 		}
 	}
@@ -279,7 +316,7 @@ func newTestMatchController(t *testing.T, clock Clock, system System) (*MatchCon
 	t.Helper()
 	template := testWorld(t)
 	var firstEngine *Engine
-	factory := func() (*Engine, error) {
+	factory := func([]EntitySetup) (*Engine, error) {
 		gameEngine, err := New(template.clone(), Config{Clock: clock, Logger: log.New(io.Discard, "", 0)})
 		if err != nil {
 			return nil, err

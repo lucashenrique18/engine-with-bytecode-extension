@@ -59,6 +59,24 @@ func TestVMReadsEventData(t *testing.T) {
 	}
 }
 
+func TestVMSelfUsesOwningEntityContext(t *testing.T) {
+	world := bytecodeTestWorld(t)
+	program, err := NewProgram("self-heal", StartTrigger(), Self(), PushInt(5), Heal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands, trace, err := NewVM().ExecuteTracedForEntity(program, world.Snapshot(), 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trace.EntityID != 1 || len(commands) != 1 || commands[0].EntityID != 1 || commands[0].Kind != engine.CommandHeal {
+		t.Fatalf("self execution commands=%+v trace=%+v", commands, trace)
+	}
+	if _, err := NewVM().Execute(program, world.Snapshot(), nil); err == nil || !strings.Contains(err.Error(), "entity context") {
+		t.Fatalf("self without owner error=%v", err)
+	}
+}
+
 func TestVMTraceAndDisassemblyExposeStackTransitions(t *testing.T) {
 	world := bytecodeTestWorld(t)
 	program, err := NewProgram("trace", StartTrigger(),
@@ -156,14 +174,14 @@ func TestVMProtectsStackAndExecutionLimits(t *testing.T) {
 	}
 }
 
-func bytecodeTestWorld(t *testing.T) *engine.World {
+func bytecodeTestWorld(t *testing.T, scripts ...string) *engine.World {
 	t.Helper()
 	world, err := engine.NewWorld(5, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
 	entities := []engine.Entity{
-		{ID: 1, Name: "wizard", Kind: "wizard", Pos: engine.Vec2{}, Stats: engine.Stats{Health: 45, MaxHealth: 120, Wisdom: 80, Attack: 10}},
+		{ID: 1, Name: "wizard", Kind: "wizard", Pos: engine.Vec2{}, Stats: engine.Stats{Health: 45, MaxHealth: 120, Wisdom: 80, Attack: 10}, Scripts: append([]string(nil), scripts...)},
 		{ID: 2, Name: "goblin", Kind: "goblin", Pos: engine.Vec2{X: 1}, Stats: engine.Stats{Health: 50, MaxHealth: 50, Wisdom: 20, Attack: 10}},
 	}
 	for _, entity := range entities {

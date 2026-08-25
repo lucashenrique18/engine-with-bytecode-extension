@@ -7,12 +7,12 @@
   "instructions": [
     { "op": "push_int", "value": 1 },
     { "op": "play_sound" },
-    { "op": "push_entity", "value": 1 },
+    { "op": "self" },
     { "op": "push_int", "value": 50 },
     { "op": "push_int", "value": 50 },
     { "op": "add" },
     { "op": "set_health" },
-    { "op": "push_entity", "value": 1 },
+    { "op": "self" },
     { "op": "push_int", "value": 7 },
     { "op": "spawn_particles" }
   ]

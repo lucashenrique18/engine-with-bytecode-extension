@@ -28,8 +28,9 @@ type instructionDTO struct {
 }
 
 type catalogDTO struct {
-	Programs []programDTO `json:"programs"`
-	Issues   []string     `json:"issues"`
+	Programs []programDTO         `json:"programs"`
+	Issues   []string             `json:"issues"`
+	Entities []engine.EntitySetup `json:"entities"`
 }
 
 type frameDTO struct {
@@ -56,6 +57,7 @@ type entityDTO struct {
 	Wisdom    int32             `json:"wisdom"`
 	Attack    int32             `json:"attack"`
 	Alive     bool              `json:"alive"`
+	Scripts   []string          `json:"scripts"`
 }
 
 type eventDTO struct {
@@ -91,6 +93,7 @@ type batchDTO struct {
 
 type executionDTO struct {
 	Program  string             `json:"program"`
+	EntityID engine.EntityID    `json:"entity_id"`
 	Cause    string             `json:"cause"`
 	Trigger  string             `json:"trigger"`
 	Event    *eventDTO          `json:"event,omitempty"`
@@ -133,8 +136,11 @@ type Renderer struct {
 }
 
 // New creates a renderer and its immutable loaded-program catalog.
-func New(programs []*bytecode.Program, issues []error) *Renderer {
-	catalog := catalogDTO{Programs: make([]programDTO, 0, len(programs)), Issues: make([]string, 0)}
+func New(programs []*bytecode.Program, issues []error, entityDefaults ...[]engine.EntitySetup) *Renderer {
+	catalog := catalogDTO{Programs: make([]programDTO, 0, len(programs)), Issues: make([]string, 0), Entities: make([]engine.EntitySetup, 0)}
+	if len(entityDefaults) > 0 {
+		catalog.Entities = cloneEntitySetups(entityDefaults[0])
+	}
 	for _, program := range programs {
 		if program == nil {
 			continue
@@ -304,7 +310,16 @@ func entityToDTO(entity engine.Entity) entityDTO {
 		ID: entity.ID, Name: entity.Name, Kind: entity.Kind, X: entity.Pos.X, Y: entity.Pos.Y,
 		Health: entity.Stats.Health, MaxHealth: entity.Stats.MaxHealth,
 		Wisdom: entity.Stats.Wisdom, Attack: entity.Stats.Attack, Alive: entity.Alive,
+		Scripts: append([]string(nil), entity.Scripts...),
 	}
+}
+
+func cloneEntitySetups(entities []engine.EntitySetup) []engine.EntitySetup {
+	cloned := append([]engine.EntitySetup(nil), entities...)
+	for index := range cloned {
+		cloned[index].Scripts = append([]string(nil), cloned[index].Scripts...)
+	}
+	return cloned
 }
 
 func eventToDTO(event engine.Event) eventDTO {
@@ -355,7 +370,7 @@ func commandName(kind engine.CommandKind) string {
 
 func executionToDTO(trace bytecode.ExecutionTrace) executionDTO {
 	execution := executionDTO{
-		Program: trace.Program, Cause: trace.Cause, Trigger: triggerLabel(trace.Trigger),
+		Program: trace.Program, EntityID: trace.EntityID, Cause: trace.Cause, Trigger: triggerLabel(trace.Trigger),
 		Success: trace.Success, Applied: trace.Applied, Disabled: trace.Disabled, Error: trace.Error,
 		Steps: make([]executionStepDTO, 0), Commands: make([]commandDTO, 0),
 	}

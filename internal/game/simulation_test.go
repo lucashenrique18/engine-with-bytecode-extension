@@ -64,6 +64,39 @@ func TestSimulationAttacksAdjacentEntity(t *testing.T) {
 	}
 }
 
+func TestConfiguredWorldValidatesAndPreservesScriptAssignments(t *testing.T) {
+	setups := DefaultEntitySetups()[:2]
+	setups[0].Scripts = []string{"startup", "heal"}
+	setups[0].Health = 77
+	world, err := NewConfiguredWorld(setups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entity, _ := world.Snapshot().Entity(setups[0].ID)
+	if len(entity.Scripts) != 2 || entity.Scripts[0] != "startup" || entity.Stats.Health != 77 || entity.Stats.MaxHealth != 77 {
+		t.Fatalf("configured entity = %+v", entity)
+	}
+
+	setups[1].X, setups[1].Y = setups[0].X, setups[0].Y
+	if _, err := NewConfiguredWorld(setups); err == nil {
+		t.Fatal("occupied starting position was accepted")
+	}
+}
+
+func TestConfiguredWorldEnforcesEntityCount(t *testing.T) {
+	defaults := DefaultEntitySetups()
+	if _, err := NewConfiguredWorld(defaults[:1]); err == nil {
+		t.Fatal("single-entity world was accepted")
+	}
+	tooMany := make([]engine.EntitySetup, 33)
+	for index := range tooMany {
+		tooMany[index] = newEntitySetup(engine.EntityID(index+1), "fighter", Human, int32(index%12), int32(index/12), 10, 10, 1)
+	}
+	if _, err := NewConfiguredWorld(tooMany); err == nil {
+		t.Fatal("33-entity world was accepted")
+	}
+}
+
 func TestSimulationStopsWhenOneLivingEntityRemains(t *testing.T) {
 	world, err := engine.NewWorld(5, 5)
 	if err != nil {
@@ -127,13 +160,15 @@ func TestNextMoveFallsBackToYAxisWhenXIsOccupied(t *testing.T) {
 }
 
 func TestDemoSimulationWithScriptsReachesOneWinner(t *testing.T) {
-	world, err := NewDemoWorld()
-	if err != nil {
-		t.Fatal(err)
-	}
 	programs, issues := bytecode.LoadDirectory(filepath.Join("..", "..", "scripts"))
 	if len(issues) != 0 {
 		t.Fatalf("load scripts: %v", issues)
+	}
+	setups := DefaultEntitySetups()
+	bytecode.AssignDefaultPrograms(setups, programs)
+	world, err := NewConfiguredWorld(setups)
+	if err != nil {
+		t.Fatal(err)
 	}
 	gameEngine, err := engine.New(world, engine.Config{Logger: log.New(io.Discard, "", 0)})
 	if err != nil {

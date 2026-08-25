@@ -32,6 +32,7 @@ type InstructionTrace struct {
 // accepted the complete batch transaction.
 type ExecutionTrace struct {
 	Program  string
+	EntityID engine.EntityID
 	Trigger  Trigger
 	Cause    string
 	Event    *engine.Event
@@ -89,6 +90,8 @@ func (opcode Opcode) String() string {
 		return "event_target"
 	case OpEventAmount:
 		return "event_amount"
+	case OpSelf:
+		return "self"
 	case OpGetHealth:
 		return "get_health"
 	case OpGetWisdom:

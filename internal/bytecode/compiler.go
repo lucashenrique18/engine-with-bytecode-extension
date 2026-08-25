@@ -87,6 +87,8 @@ func compileInstruction(source instructionDocument) (Instruction, error) {
 		return EventTarget(), nil
 	case "event_amount":
 		return EventAmount(), nil
+	case "self":
+		return Self(), nil
 	case "get_health":
 		return GetHealth(), nil
 	case "get_wisdom":

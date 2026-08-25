@@ -41,10 +41,18 @@ func main() {
 	}
 	logger.Printf("[Bytecode] %d program(s) loaded", len(programs))
 
-	dashboard := webui.New(programs, issues)
+	defaultEntities := game.DefaultEntitySetups()
+	bytecode.AssignDefaultPrograms(defaultEntities, programs)
+	dashboard := webui.New(programs, issues, defaultEntities)
 	effects := consoleEffects{}
-	newGameEngine := func() (*engine.Engine, error) {
-		world, err := game.NewDemoWorld()
+	newGameEngine := func(entities []engine.EntitySetup) (*engine.Engine, error) {
+		if len(entities) == 0 {
+			entities = defaultEntities
+		}
+		if err := bytecode.ValidateEntityPrograms(entities, programs); err != nil {
+			return nil, err
+		}
+		world, err := game.NewConfiguredWorld(entities)
 		if err != nil {
 			return nil, fmt.Errorf("create world: %w", err)
 		}

@@ -5,7 +5,8 @@ const colors = {
 
 const state = {
   tokens: new Map(), previous: new Map(), activity: [], seenExecutions: new Set(), phaseTimers: [],
-  control: {status: 'idle', mode: 'continuous', tick_ms: 500}, commandPending: false
+  control: {status: 'idle', mode: 'continuous', tick_ms: 500}, commandPending: false,
+  entityConfigurationLoaded: false, entities: [], programCatalog: [], editorEntity: null, editorIsNew: false
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -30,6 +31,23 @@ $('#match-controls').addEventListener('submit', event => {
   event.preventDefault();
   submitMatchCommand();
 });
+$('#entity-editor').addEventListener('submit', event => {
+  event.preventDefault();
+  try {
+    commitEntityEditor();
+  } catch (error) {
+    $('#entity-editor-error').textContent = error.message;
+  }
+});
+$('#add-entity').addEventListener('click', startNewEntity);
+$('#cancel-entity-edit').addEventListener('click', cancelEntityEdit);
+$('#entity-configuration').addEventListener('click', event => {
+  const button = event.target.closest('button[data-entity-id]');
+  if (!button) return;
+  const id = Number(button.dataset.entityId);
+  if (button.dataset.action === 'edit') selectEntity(id);
+  if (button.dataset.action === 'remove') removeEntity(id);
+});
 
 function updateSpeedControlsVisibility() {
   const stepMode = document.querySelector('input[name="mode"]:checked')?.value === 'step';
@@ -44,6 +62,7 @@ function renderControl(control, preserveIdleSelection = false) {
   status.className = `pill ${control.status}`;
 
   const idle = control.status === 'idle';
+  document.querySelector('.setup-card')?.classList.toggle('configuration-locked', !idle);
   const applyConfiguration = !idle || !preserveIdleSelection;
   document.querySelectorAll('input[name="mode"]').forEach(input => {
     if (applyConfiguration) input.checked = input.value === control.mode;
@@ -58,6 +77,10 @@ function renderControl(control, preserveIdleSelection = false) {
   }
   speed.disabled = !idle || state.commandPending;
   customSpeed.disabled = !idle || state.commandPending;
+  document.querySelectorAll('.setup-card input, .setup-card select, .setup-card button').forEach(input => {
+    input.disabled = !idle || state.commandPending;
+  });
+  updateEntityManagerControls();
   updateSpeedControlsVisibility();
 
   const button = $('#match-command');
@@ -76,7 +99,14 @@ async function submitMatchCommand() {
   let command;
   if (state.control.status === 'idle') {
     const mode = document.querySelector('input[name="mode"]:checked').value;
-    command = {action: 'start', mode};
+    let entities;
+    try {
+      entities = readEntityConfiguration();
+    } catch (error) {
+      $('#control-error').textContent = error.message;
+      return;
+    }
+    command = {action: 'start', mode, entities};
     if (mode === 'continuous') {
       const selectedSpeed = $('#tick-speed').value;
       const tickMS = Number(selectedSpeed === 'custom' ? $('#custom-tick-speed').value : selectedSpeed);
@@ -137,7 +167,7 @@ function resetDashboard() {
   $('#traces').innerHTML = '<p class="muted">Program executions will appear here.</p>';
   document.querySelectorAll('#phases > div').forEach(node => node.classList.remove('active', 'seen'));
   document.querySelectorAll('.program-state').forEach(status => {
-    status.textContent = 'enabled';
+    status.textContent = 'loaded';
     status.classList.remove('disabled');
   });
 }
@@ -149,11 +179,16 @@ function setConnection(status) {
 }
 
 function renderCatalog(catalog) {
+  state.programCatalog = catalog.programs || [];
+  if (!state.entityConfigurationLoaded) {
+    renderEntityConfiguration(catalog.entities || []);
+    state.entityConfigurationLoaded = true;
+  }
   $('#program-count').textContent = `${catalog.programs.length} loaded`;
   $('#issues').innerHTML = (catalog.issues || []).map(issue => `<div class="issue">${escapeHTML(issue)}</div>`).join('');
   $('#programs').innerHTML = catalog.programs.length ? catalog.programs.map(program => `
     <article class="program">
-      <header><strong>${escapeHTML(program.name)}</strong><span>${escapeHTML(program.trigger)}</span><span class="program-state">enabled</span></header>
+      <header><strong>${escapeHTML(program.name)}</strong><span>${escapeHTML(program.trigger)}</span><span class="program-state">loaded</span></header>
       <div class="instructions">
         ${program.instructions.map(instruction => `<div class="instruction">
           <span>${instruction.index}</span><span>@${instruction.offset}</span>
@@ -161,6 +196,133 @@ function renderCatalog(catalog) {
         </div>`).join('')}
       </div>
     </article>`).join('') : '<p class="muted">No valid programs loaded.</p>';
+}
+
+function renderEntityConfiguration(entities) {
+  state.entities = entities.map(entity => ({...entity, scripts: [...(entity.scripts || [])]}));
+  renderEntityList();
+  if (state.entities.length) selectEntity(state.entities[0].id);
+  renderControl(state.control, true);
+}
+
+function readEntityConfiguration() {
+  if (state.editorEntity) commitEntityEditor();
+  if (state.entities.length < 2 || state.entities.length > 32) throw new Error('The roster must contain between 2 and 32 fighters.');
+  const positions = new Set();
+  return state.entities.map(entity => {
+    const position = `${entity.x},${entity.y}`;
+    if (positions.has(position)) throw new Error(`Two living entities cannot start at (${entity.x}, ${entity.y}).`);
+    positions.add(position);
+    return {...entity, scripts: [...entity.scripts]};
+  });
+}
+
+function renderEntityList() {
+  $('#entity-count').textContent = `${state.entities.length} / 32`;
+  $('#entity-configuration').innerHTML = state.entities.map(entity => `
+    <article class="entity-roster-row ${state.editorEntity?.id === entity.id && !state.editorIsNew ? 'selected' : ''}">
+      <i style="--entity-color:${colorFor(entity.kind, entity.id)}"></i>
+      <div class="roster-summary"><strong>${escapeHTML(entity.name)}</strong><span>#${entity.id} · ${escapeHTML(entity.kind)} · (${entity.x}, ${entity.y}) · HP ${entity.health} · WIS ${entity.wisdom} · ATK ${entity.attack}</span></div>
+      <div class="roster-scripts">${entity.scripts.length ? entity.scripts.map(name => `<span>${escapeHTML(name)}</span>`).join('') : '<em>no scripts</em>'}</div>
+      <div class="roster-actions"><button class="secondary-button" data-action="edit" data-entity-id="${entity.id}" type="button">Edit</button><button class="danger-button" data-action="remove" data-entity-id="${entity.id}" type="button">Remove</button></div>
+    </article>`).join('');
+  updateEntityManagerControls();
+}
+
+function selectEntity(id) {
+  const entity = state.entities.find(candidate => candidate.id === id);
+  if (!entity) return;
+  state.editorEntity = {...entity, scripts: [...entity.scripts]};
+  state.editorIsNew = false;
+  populateEntityEditor();
+  renderEntityList();
+}
+
+function startNewEntity() {
+  if (state.entities.length >= 32) return;
+  const usedIDs = new Set(state.entities.map(entity => entity.id));
+  let id = 1;
+  while (usedIDs.has(id)) id++;
+  const occupied = new Set(state.entities.map(entity => `${entity.x},${entity.y}`));
+  let x = 0, y = 0;
+  for (let cell = 0; cell < 144; cell++) {
+    x = cell % 12;
+    y = Math.floor(cell / 12);
+    if (!occupied.has(`${x},${y}`)) break;
+  }
+  state.editorEntity = {id, name: `Fighter ${id}`, kind: 'human', x, y, health: 50, wisdom: 50, attack: 10, scripts: []};
+  state.editorIsNew = true;
+  populateEntityEditor();
+  renderEntityList();
+}
+
+function populateEntityEditor() {
+  const entity = state.editorEntity;
+  if (!entity) return;
+  $('#entity-editor-title').textContent = state.editorIsNew ? 'New entity' : 'Edit entity';
+  $('#editor-entity-id').textContent = `#${entity.id}`;
+  ['name', 'kind', 'x', 'y', 'health', 'wisdom', 'attack'].forEach(field => {
+    $(`#entity-editor [data-field="${field}"]`).value = entity[field];
+  });
+  $('#entity-script-options').innerHTML = state.programCatalog.length ? state.programCatalog.map(program => `
+    <label><input type="checkbox" value="${escapeHTML(program.name)}" ${entity.scripts.includes(program.name) ? 'checked' : ''}><span><b>${escapeHTML(program.name)}</b><small>${escapeHTML(program.trigger)}</small></span></label>`).join('') : '<span class="muted">No valid scripts loaded.</span>';
+  $('#entity-editor-error').textContent = '';
+  $('#entity-editor').querySelector('button[type="submit"]').textContent = state.editorIsNew ? 'Add to roster' : 'Save entity';
+  updateEntityManagerControls();
+}
+
+function commitEntityEditor() {
+  if (!state.editorEntity) throw new Error('Choose an entity to edit.');
+  const value = field => $(`#entity-editor [data-field="${field}"]`).value;
+  const integer = (field, min, max) => {
+    const parsed = Number(value(field));
+    if (!Number.isInteger(parsed) || parsed < min || parsed > max) throw new Error(`${field} must be an integer between ${min} and ${max}.`);
+    return parsed;
+  };
+  const name = value('name').trim();
+  if (!name || name.length > 40) throw new Error('Name must contain 1 to 40 characters.');
+  const entity = {
+    id: state.editorEntity.id, name, kind: value('kind'), x: integer('x', 0, 11), y: integer('y', 0, 11),
+    health: integer('health', 1, 100000), wisdom: integer('wisdom', 0, 100), attack: integer('attack', 0, 100000),
+    scripts: [...document.querySelectorAll('#entity-script-options input:checked')].map(input => input.value)
+  };
+  if (state.entities.some(candidate => candidate.id !== entity.id && candidate.x === entity.x && candidate.y === entity.y)) {
+    throw new Error(`Position (${entity.x}, ${entity.y}) is already occupied.`);
+  }
+  const index = state.entities.findIndex(candidate => candidate.id === entity.id);
+  if (index >= 0) state.entities[index] = entity;
+  else {
+    if (state.entities.length >= 32) throw new Error('The roster already has the maximum of 32 entities.');
+    state.entities.push(entity);
+    state.entities.sort((left, right) => left.id - right.id);
+  }
+  state.editorEntity = {...entity, scripts: [...entity.scripts]};
+  state.editorIsNew = false;
+  $('#entity-editor-error').textContent = '';
+  populateEntityEditor();
+  renderEntityList();
+}
+
+function cancelEntityEdit() {
+  const existing = state.entities.find(entity => entity.id === state.editorEntity?.id) || state.entities[0];
+  if (existing) selectEntity(existing.id);
+}
+
+function removeEntity(id) {
+  if (state.entities.length <= 2) {
+    $('#entity-editor-error').textContent = 'A match requires at least two entities.';
+    return;
+  }
+  state.entities = state.entities.filter(entity => entity.id !== id);
+  const next = state.entities[0];
+  if (state.editorEntity?.id === id && next) selectEntity(next.id);
+  else renderEntityList();
+}
+
+function updateEntityManagerControls() {
+  const locked = state.control.status !== 'idle' || state.commandPending;
+  $('#add-entity').disabled = locked || state.entities.length >= 32;
+  document.querySelectorAll('[data-action="remove"]').forEach(button => { button.disabled = locked || state.entities.length <= 2; });
 }
 
 function renderFrame(frame) {
@@ -303,6 +465,7 @@ function animateClass(node, className) {
 
 function renderEntities(entities) {
   $('#entities').innerHTML = entities.map(entity => {
+    entity.scripts ||= [];
     const percent = entity.max_health ? Math.max(0, entity.health / entity.max_health * 100) : 0;
     return `<article class="entity-card ${entity.alive ? '' : 'dead'}" style="--entity-color:${colorFor(entity.kind, entity.id)}">
       <div class="entity-name"><i></i><strong>${escapeHTML(entity.name)}</strong><small>#${entity.id}</small></div>
@@ -315,6 +478,7 @@ function renderEntities(entities) {
         <div><small>Y</small><b>${entity.y}</b></div>
         <div><small>State</small><b>${entity.alive ? 'alive' : 'dead'}</b></div>
       </div>
+      <div class="entity-script-list">${entity.scripts.length ? entity.scripts.map(name => `<span>${escapeHTML(name)}</span>`).join('') : '<em>no scripts</em>'}</div>
     </article>`;
   }).join('');
 }
@@ -326,7 +490,7 @@ function addFrameActivity(frame) {
     batch.queued_events.forEach(event => addActivity(frame.tick, `queued for tick ${frame.tick + 1}: ${describeEvent(event)}`, 'event'));
     batch.effects.forEach(effect => addActivity(frame.tick, `${effect.kind} effect #${effect.effect_id}${effect.entity_id ? ` on entity #${effect.entity_id}` : ''}`, 'effect'));
   });
-  frame.executions.filter(execution => execution.error).forEach(execution => addActivity(frame.tick, `${execution.program} disabled: ${execution.error}`, 'error'));
+  frame.executions.filter(execution => execution.error).forEach(execution => addActivity(frame.tick, `${execution.program} disabled for entity #${execution.entity_id}: ${execution.error}`, 'error'));
   if (frame.status === 'completed') addActivity(frame.tick, 'simulation completed — one fighter remains', 'event');
   renderActivity();
 }
@@ -349,11 +513,10 @@ function renderExecutions(frame) {
     const key = `${frame.sequence}:${index}`;
     if (state.seenExecutions.has(key)) return;
     state.seenExecutions.add(key);
-    if (execution.disabled) markProgramDisabled(execution.program);
     const node = document.createElement('article');
     node.className = `execution ${execution.error ? 'failed' : ''}`;
     node.innerHTML = `
-      <header><strong>${escapeHTML(execution.program)}</strong><span>T${frame.tick} · ${escapeHTML(execution.cause)}</span><span>${escapeHTML(execution.trigger)}</span><span class="result">${execution.error ? 'disabled' : execution.applied ? 'committed' : 'executed'}</span></header>
+      <header><strong>${escapeHTML(execution.program)}</strong><span>entity #${execution.entity_id}</span><span>T${frame.tick} · ${escapeHTML(execution.cause)}</span><span>${escapeHTML(execution.trigger)}</span><span class="result">${execution.error ? 'disabled' : execution.applied ? 'committed' : 'executed'}</span></header>
       ${execution.error ? `<div class="trace-error">${escapeHTML(execution.error)}</div>` : ''}
       <table class="trace-table"><thead><tr><th># / byte</th><th>instruction</th><th>stack before</th><th>stack after</th><th>emitted command</th></tr></thead>
       <tbody>${execution.steps.map(step => `<tr>
@@ -365,16 +528,6 @@ function renderExecutions(frame) {
       </tr>`).join('')}</tbody></table>`;
     container.prepend(node);
     while (container.querySelectorAll('.execution').length > 24) container.lastElementChild.remove();
-  });
-}
-
-function markProgramDisabled(name) {
-  document.querySelectorAll('.program').forEach(program => {
-    const title = program.querySelector('header strong');
-    if (title?.textContent !== name) return;
-    const status = program.querySelector('.program-state');
-    status.textContent = 'disabled';
-    status.classList.add('disabled');
   });
 }
 

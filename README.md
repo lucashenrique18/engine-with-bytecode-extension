@@ -14,8 +14,11 @@ go run ./cmd/game
 ```
 
 The command starts an educational dashboard at `http://127.0.0.1:8080`. Open
-that URL in a browser, choose the run mode and, for continuous mode, the tick
-speed, then start the match.
+that URL in a browser, configure each fighter, choose the run mode and, for
+continuous mode, the tick speed, then start the match. Names, kinds, positions,
+health, wisdom, attack, and script assignments are editable while the match is
+idle. The compact roster supports between 2 and 32 fighters; use **Add entity**,
+**Edit**, and **Remove** to manage it.
 The default is continuous mode with 500 ms ticks. The dashboard stays available
 after one fighter remains and the process runs until it receives a sigterm. The
 startup defaults can be changed:
@@ -31,7 +34,7 @@ exactly one tick per click. After completion, **New match** clears the previous
 frames and creates a fresh world, engine, and bytecode runtime.
 
 Scripts are read only at startup. An invalid file is reported and ignored; a
-runtime failure disables only the affected program.
+runtime failure disables only the affected entity/program pair.
 
 ## Browser observatory
 
@@ -57,7 +60,15 @@ The dashboard sends serialized commands to `POST /api/match/commands`.
 Continuous start includes a tick duration:
 
 ```json
-{"action":"start","mode":"continuous","tick_ms":500}
+{
+  "action": "start",
+  "mode": "continuous",
+  "tick_ms": 500,
+  "entities": [
+    {"id":1,"name":"Gandalf","kind":"wizard","x":0,"y":0,"health":120,"wisdom":100,"attack":18,"scripts":["startup-spell","heal-after-attack"]},
+    {"id":2,"name":"Uglúk","kind":"goblin","x":11,"y":11,"health":55,"wisdom":25,"attack":12,"scripts":["heal-after-attack"]}
+  ]
+}
 ```
 
 Step-by-step start omits it: `{"action":"start","mode":"step"}`. The remaining
@@ -68,12 +79,19 @@ commands return HTTP 400 and commands that conflict with the current state
 return HTTP 409. Reset also emits an SSE `reset` event so every connected tab
 clears the previous match together.
 
+The `entities` field is optional for API clients; omitting it uses the demo
+defaults. The dashboard always sends its current editor values. The per-entity
+`scripts` array contains names from the loaded program catalog. A start or
+interval program runs separately for every entity that owns it. An event program
+runs when an entity that owns it is the event target. All living fighters still
+take their normal movement/combat turns regardless of script assignments.
+
 ## Game model
 
-The world has 12×12 cells and contains a wizard, goblin, hobbit, dwarf, elf, and
-human. Everyone fights everyone else. On each tick, living entities act in ID
-order: they attack an adjacent target or move one cell toward the nearest living
-target.
+The world has 12×12 cells and defaults to a wizard, goblin, hobbit, dwarf, elf,
+and human, but the idle editor accepts any roster of 2–32 fighters. Everyone
+fights everyone else. On each tick, living entities act in ID order: they attack
+an adjacent target or move one cell toward the nearest living target.
 
 The tick order is:
 
@@ -94,7 +112,7 @@ generates one JSON document per program:
   "name": "heal-after-attack",
   "trigger": { "kind": "event", "event": "attack" },
   "instructions": [
-    { "op": "event_target" },
+    { "op": "self" },
     { "op": "push_int", "value": 5 },
     { "op": "heal" }
   ]
@@ -120,6 +138,7 @@ top of the stack.
 |---|---|
 | `push_int value` | `[] → [value]` |
 | `push_entity value` | `[] → [entity]` |
+| `self` | `[] → [owning entity]` |
 | `event_source` | `[] → [source]` |
 | `event_target` | `[] → [target]` |
 | `event_amount` | `[] → [amount]` |
@@ -140,6 +159,10 @@ The `attack` and `death` events expose `source`, `target`, and `amount`. An even
 produced during a tick only triggers scripts on the following tick, preventing
 recursion within the same update.
 
+`self` resolves to the entity that owns the current program assignment. It is
+available to start, interval, and event programs, making one program reusable
+across many entities.
+
 `heal` clamps health to the entity's maximum and does nothing for dead entities.
 `set_health` assigns an exact value but cannot revive a dead entity.
 
@@ -153,7 +176,7 @@ spell, err := bytecode.NewProgram(
     bytecode.StartTrigger(),
     bytecode.PushInt(1),
     bytecode.PlaySound(),
-    bytecode.PushEntity(1),
+    bytecode.Self(),
     bytecode.PushInt(50),
     bytecode.PushInt(50),
     bytecode.Add(),

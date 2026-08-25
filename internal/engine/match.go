@@ -47,9 +47,24 @@ var (
 // MatchCommand is the serialized control input accepted by MatchController.
 // Mode is required for start. TickMS is required only for continuous start.
 type MatchCommand struct {
-	Action MatchAction `json:"action"`
-	Mode   MatchMode   `json:"mode,omitempty"`
-	TickMS int64       `json:"tick_ms,omitempty"`
+	Action   MatchAction   `json:"action"`
+	Mode     MatchMode     `json:"mode,omitempty"`
+	TickMS   int64         `json:"tick_ms,omitempty"`
+	Entities []EntitySetup `json:"entities,omitempty"`
+}
+
+// EntitySetup is the editable initial state accepted with a start command.
+// Health is also used as maximum health for the new match.
+type EntitySetup struct {
+	ID      EntityID   `json:"id"`
+	Name    string     `json:"name"`
+	Kind    EntityKind `json:"kind"`
+	X       int32      `json:"x"`
+	Y       int32      `json:"y"`
+	Health  int32      `json:"health"`
+	Wisdom  int32      `json:"wisdom"`
+	Attack  int32      `json:"attack"`
+	Scripts []string   `json:"scripts"`
 }
 
 // MatchState is the browser-facing, authoritative state of the game loop.
@@ -73,7 +88,7 @@ type MatchResetObserver interface {
 
 // MatchEngineFactory creates a completely fresh engine for the initial match
 // and every reset, including its world, systems, and extensions.
-type MatchEngineFactory func() (*Engine, error)
+type MatchEngineFactory func([]EntitySetup) (*Engine, error)
 
 type matchRequest struct {
 	ctx      context.Context
@@ -107,7 +122,7 @@ func NewMatchController(factory MatchEngineFactory, defaultStep time.Duration, o
 	if err := validateTickStep(defaultStep); err != nil {
 		return nil, err
 	}
-	gameEngine, err := factory()
+	gameEngine, err := factory(nil)
 	if err != nil {
 		return nil, fmt.Errorf("create initial engine: %w", err)
 	}
@@ -208,6 +223,9 @@ func (controller *MatchController) Run(ctx context.Context) error {
 
 func (controller *MatchController) apply(command MatchCommand, startTicker func(time.Duration), stopTicker func()) (MatchState, error) {
 	state := controller.State()
+	if command.Action != MatchStart && len(command.Entities) > 0 {
+		return state, fmt.Errorf("%w: entities are only accepted when starting a match", ErrInvalidMatchCommand)
+	}
 	switch command.Action {
 	case MatchStart:
 		if state.Status != MatchIdle {
@@ -227,6 +245,16 @@ func (controller *MatchController) apply(command MatchCommand, startTicker func(
 			}
 		} else if command.TickMS != 0 {
 			return state, fmt.Errorf("%w: tick_ms is not accepted in step mode", ErrInvalidMatchCommand)
+		}
+		if len(command.Entities) > 0 {
+			gameEngine, err := controller.factory(cloneEntitySetups(command.Entities))
+			if err != nil {
+				return state, fmt.Errorf("%w: entities: %v", ErrInvalidMatchCommand, err)
+			}
+			if gameEngine == nil {
+				return state, fmt.Errorf("%w: entities: engine factory returned nil", ErrInvalidMatchCommand)
+			}
+			controller.engine = gameEngine
 		}
 		controller.engine.Start()
 		status := MatchPaused
@@ -280,7 +308,7 @@ func (controller *MatchController) apply(command MatchCommand, startTicker func(
 			return state, invalidTransition(command.Action, state)
 		}
 		stopTicker()
-		gameEngine, err := controller.factory()
+		gameEngine, err := controller.factory(nil)
 		if err != nil {
 			return state, fmt.Errorf("reset match: %w", err)
 		}
@@ -301,6 +329,14 @@ func (controller *MatchController) apply(command MatchCommand, startTicker func(
 	default:
 		return state, fmt.Errorf("%w: unknown action %q", ErrInvalidMatchCommand, command.Action)
 	}
+}
+
+func cloneEntitySetups(entities []EntitySetup) []EntitySetup {
+	cloned := append([]EntitySetup(nil), entities...)
+	for index := range cloned {
+		cloned[index].Scripts = append([]string(nil), cloned[index].Scripts...)
+	}
+	return cloned
 }
 
 func (controller *MatchController) updateState(change func(*MatchState)) {

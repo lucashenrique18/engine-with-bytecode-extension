@@ -28,12 +28,13 @@ type Stats struct {
 
 // Entity is one object in the game world.
 type Entity struct {
-	ID    EntityID
-	Name  string
-	Kind  EntityKind
-	Pos   Vec2
-	Stats Stats
-	Alive bool
+	ID      EntityID
+	Name    string
+	Kind    EntityKind
+	Pos     Vec2
+	Stats   Stats
+	Alive   bool
+	Scripts []string
 }
 
 // World owns mutable game state. Mutations are intentionally kept inside the
@@ -87,7 +88,7 @@ func (w *World) AddEntity(entity Entity) error {
 		return fmt.Errorf("entity %d attack cannot be negative", entity.ID)
 	}
 	entity.Alive = entity.Stats.Health > 0
-	copy := entity
+	copy := cloneEntity(entity)
 	w.entities[entity.ID] = &copy
 	return nil
 }
@@ -99,7 +100,7 @@ func (w *World) clone() *World {
 		entities: make(map[EntityID]*Entity, len(w.entities)),
 	}
 	for id, entity := range w.entities {
-		copy := *entity
+		copy := cloneEntity(*entity)
 		clone.entities[id] = &copy
 	}
 	return clone
@@ -130,7 +131,7 @@ type Snapshot struct {
 func (w *World) Snapshot() Snapshot {
 	entities := make(map[EntityID]Entity, len(w.entities))
 	for id, entity := range w.entities {
-		entities[id] = *entity
+		entities[id] = cloneEntity(*entity)
 	}
 	return Snapshot{width: w.width, height: w.height, entities: entities}
 }
@@ -149,7 +150,7 @@ func (s Snapshot) InBounds(pos Vec2) bool {
 // Entity returns one detached entity value.
 func (s Snapshot) Entity(id EntityID) (Entity, bool) {
 	entity, ok := s.entities[id]
-	return entity, ok
+	return cloneEntity(entity), ok
 }
 
 // PositionOccupied reports whether a living entity occupies pos.
@@ -166,8 +167,13 @@ func (s Snapshot) PositionOccupied(pos Vec2, except EntityID) bool {
 func (s Snapshot) Entities() []Entity {
 	entities := make([]Entity, 0, len(s.entities))
 	for _, entity := range s.entities {
-		entities = append(entities, entity)
+		entities = append(entities, cloneEntity(entity))
 	}
 	sort.Slice(entities, func(i, j int) bool { return entities[i].ID < entities[j].ID })
 	return entities
+}
+
+func cloneEntity(entity Entity) Entity {
+	entity.Scripts = append([]string(nil), entity.Scripts...)
+	return entity
 }

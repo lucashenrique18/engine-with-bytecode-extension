@@ -66,7 +66,7 @@
             "properties": {
               "op": {
                 "enum": [
-                  "event_source", "event_target", "event_amount",
+                  "self", "event_source", "event_target", "event_amount",
                   "get_health", "get_wisdom", "get_attack",
                   "add", "sub",
                   "set_health", "set_wisdom", "set_attack",
