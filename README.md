@@ -1,6 +1,6 @@
 # Extensible Bytecode Engine
 
-This educational Go project is based on the book *Game Programming Patterns*,
+This educational Go project is based on the book _Game Programming Patterns_,
 by Robert Nystrom. It separates a deterministic game loop from a bytecode VM.
 Scripts do not receive pointers to the world: they produce commands, and the
 engine validates and applies each execution as a transaction.
@@ -13,7 +13,7 @@ Go 1.26 or later is required.
 go run ./cmd/game
 ```
 
-The command starts an educational dashboard at `http://127.0.0.1:8080`. Open
+The command starts an educational dashboard at `http://127.0.0.1:9090`. Open
 that URL in a browser, configure each fighter, choose the run mode and, for
 continuous mode, the tick speed, then start the match. Names, kinds, positions,
 health, wisdom, attack, and script assignments are editable while the match is
@@ -65,8 +65,28 @@ Continuous start includes a tick duration:
   "mode": "continuous",
   "tick_ms": 500,
   "entities": [
-    {"id":1,"name":"Gandalf","kind":"wizard","x":0,"y":0,"health":120,"wisdom":100,"attack":18,"scripts":["startup-spell","heal-after-attack"]},
-    {"id":2,"name":"Uglúk","kind":"goblin","x":11,"y":11,"health":55,"wisdom":25,"attack":12,"scripts":["heal-after-attack"]}
+    {
+      "id": 1,
+      "name": "Gandalf",
+      "kind": "wizard",
+      "x": 0,
+      "y": 0,
+      "health": 120,
+      "wisdom": 100,
+      "attack": 18,
+      "scripts": ["startup-spell", "heal-after-attack"]
+    },
+    {
+      "id": 2,
+      "name": "Uglúk",
+      "kind": "goblin",
+      "x": 11,
+      "y": 11,
+      "health": 55,
+      "wisdom": 25,
+      "attack": 12,
+      "scripts": ["heal-after-attack"]
+    }
   ]
 }
 ```
@@ -134,26 +154,26 @@ in programs with an `event` trigger.
 IDs and values are `int32`. In the table, the values on the right represent the
 top of the stack.
 
-| Instruction | Before → after |
-|---|---|
-| `push_int value` | `[] → [value]` |
-| `push_entity value` | `[] → [entity]` |
-| `self` | `[] → [owning entity]` |
-| `event_source` | `[] → [source]` |
-| `event_target` | `[] → [target]` |
-| `event_amount` | `[] → [amount]` |
-| `get_health` | `[entity] → [health]` |
-| `get_wisdom` | `[entity] → [wisdom]` |
-| `get_attack` | `[entity] → [attack]` |
-| `add` / `sub` | `[left, right] → [result]` |
-| `set_health` | `[entity, value] → []` |
-| `heal` | `[entity, amount] → []` |
-| `set_wisdom` | `[entity, value] → []` |
-| `set_attack` | `[entity, value] → []` |
-| `move` | `[entity, dx, dy] → []` |
-| `damage` | `[source, target, amount] → []` |
-| `play_sound` | `[sound_id] → []` |
-| `spawn_particles` | `[entity, particle_id] → []` |
+| Instruction         | Before → after                  |
+| ------------------- | ------------------------------- |
+| `push_int value`    | `[] → [value]`                  |
+| `push_entity value` | `[] → [entity]`                 |
+| `self`              | `[] → [owning entity]`          |
+| `event_source`      | `[] → [source]`                 |
+| `event_target`      | `[] → [target]`                 |
+| `event_amount`      | `[] → [amount]`                 |
+| `get_health`        | `[entity] → [health]`           |
+| `get_wisdom`        | `[entity] → [wisdom]`           |
+| `get_attack`        | `[entity] → [attack]`           |
+| `add` / `sub`       | `[left, right] → [result]`      |
+| `set_health`        | `[entity, value] → []`          |
+| `heal`              | `[entity, amount] → []`         |
+| `set_wisdom`        | `[entity, value] → []`          |
+| `set_attack`        | `[entity, value] → []`          |
+| `move`              | `[entity, dx, dy] → []`         |
+| `damage`            | `[source, target, amount] → []` |
+| `play_sound`        | `[sound_id] → []`               |
+| `spawn_particles`   | `[entity, particle_id] → []`    |
 
 The `attack` and `death` events expose `source`, `target`, and `amount`. An event
 produced during a tick only triggers scripts on the following tick, preventing
